@@ -1,0 +1,14 @@
+node_modules/
+dist/
+dist-electron/
+release/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+backups/
+logs/
+.env
+.env.local
+.DS_Store
+Thumbs.db

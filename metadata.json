@@ -1,0 +1,6 @@
+{
+  "name": "Ashri Boutique",
+  "description": "Offline-first Liquid Glass POS, inventory, accounting, and retail management system for Ashri Boutique.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
