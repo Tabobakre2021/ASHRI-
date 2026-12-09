@@ -12,7 +12,7 @@ function getStorageRoot(): string {
 }
 
 function createWindow(): void {
-  const iconPath = path.join(__dirname, '../build/icon.png');
+  const iconPath = path.join(__dirname, '../resources/icon.png');
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 880,
