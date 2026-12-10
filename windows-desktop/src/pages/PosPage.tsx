@@ -4,21 +4,23 @@ import {
   CheckCircle2,
   Minus,
   Plus,
-  Printer,
   Search,
   ShoppingCart,
   Trash2,
   UserCheck
 } from 'lucide-react';
-import { GlassButton, GlassCard, GlassInputClass, GlassModal } from '../components/LiquidGlass';
+import { GlassButton, GlassCard, GlassInputClass } from '../components/LiquidGlass';
+import { ReceiptDialog } from '../components/ReceiptDialog';
 import { t, type Lang } from '../i18n/strings';
-import { buildInvoiceHtml, formatCurrency } from '../storage/accounting';
+import { formatCurrency } from '../storage/accounting';
+import { hasPermission } from '../storage/rbac';
 import type {
   AppSnapshot,
   CheckoutPayload,
   PaymentMethod,
   Product,
   SaleInvoice,
+  SaleItem,
   UserAccount
 } from '../storage/types';
 
@@ -27,6 +29,7 @@ interface PosPageProps {
   currentUser: UserAccount;
   lang: Lang;
   onCompleteSale: (payload: CheckoutPayload) => Promise<SaleInvoice>;
+  onFetchInvoiceItems: (invoiceId: number) => Promise<SaleItem[]>;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -41,6 +44,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   currentUser,
   lang,
   onCompleteSale,
+  onFetchInvoiceItems,
   onToast
 }) => {
   const [search, setSearch] = useState('');
@@ -54,7 +58,10 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [bankAmount, setBankAmount] = useState('');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [receiptInvoice, setReceiptInvoice] = useState<SaleInvoice | null>(null);
+  const [receiptState, setReceiptState] = useState<{ invoice: SaleInvoice; items: SaleItem[] } | null>(null);
+
+  const canCreateInvoice = hasPermission(currentUser, 'CREATE_INVOICE');
+  const canEditInvoiceDiscounts = hasPermission(currentUser, 'EDIT_INVOICE');
 
   const barcodeRef = useRef<HTMLInputElement>(null);
   const currency = snapshot.settings.currencyCode;
@@ -80,6 +87,10 @@ export const PosPage: React.FC<PosPageProps> = ({
   }, [snapshot.products, search, selectedCat]);
 
   const addProductToCart = (product: Product) => {
+    if (!canCreateInvoice) {
+      onToast(t(lang, 'ليس لديك صلاحية إنشاء فواتير', 'Missing CREATE_INVOICE permission'), true);
+      return;
+    }
     if (!snapshot.settings.allowNegativeStock && product.quantity <= 0) {
       onToast(t(lang, 'نفذ المخزون لهذا المنتج', 'Product out of stock'), true);
       return;
@@ -115,10 +126,16 @@ export const PosPage: React.FC<PosPageProps> = ({
   };
 
   const subtotal = useMemo(
-    () => cart.reduce((s, c) => s + Math.max(0, c.product.sellingPrice * c.quantity - c.lineDiscount), 0),
-    [cart]
+    () =>
+      cart.reduce(
+        (s, c) =>
+          s + Math.max(0, c.product.sellingPrice * c.quantity - (canEditInvoiceDiscounts ? c.lineDiscount : 0)),
+        0
+      ),
+    [cart, canEditInvoiceDiscounts]
   );
-  const netTotal = Math.max(0, subtotal - invoiceDiscount);
+  const effectiveInvoiceDiscount = canEditInvoiceDiscounts ? invoiceDiscount : 0;
+  const netTotal = Math.max(0, subtotal - effectiveInvoiceDiscount);
   const parsedCash = paymentMethod === 'CASH' || paymentMethod === 'MIXED' ? Number(cashAmount || 0) : 0;
   const parsedBank = paymentMethod === 'BANK_TRANSFER' || paymentMethod === 'MIXED' ? Number(bankAmount || 0) : 0;
   const tendered = parsedCash + parsedBank;
@@ -140,7 +157,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   };
 
   const handleCheckout = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || submitting || !canCreateInvoice) return;
     setSubmitting(true);
     try {
       const cashVal =
@@ -164,10 +181,10 @@ export const PosPage: React.FC<PosPageProps> = ({
         lines: cart.map((c) => ({
           productId: c.product.id,
           quantity: c.quantity,
-          lineDiscount: c.lineDiscount
+          lineDiscount: canEditInvoiceDiscounts ? c.lineDiscount : 0
         })),
         customerId,
-        invoiceDiscount,
+        invoiceDiscount: effectiveInvoiceDiscount,
         paymentMethod,
         cashAmount: cashVal,
         bankAmount: bankVal,
@@ -175,33 +192,18 @@ export const PosPage: React.FC<PosPageProps> = ({
         notes,
         cashierId: currentUser.id
       });
+      const items = await onFetchInvoiceItems(invoice.id);
       setCart([]);
       setInvoiceDiscount(0);
       setCashAmount('');
       setBankAmount('');
       setNotes('');
-      setReceiptInvoice(invoice);
+      setReceiptState({ invoice, items });
       onToast(t(lang, `تم إصدار الفاتورة ${invoice.invoiceNumber}`, `Invoice ${invoice.invoiceNumber} issued`));
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Checkout failed', true);
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handlePrint = async (invoice: SaleInvoice) => {
-    const items = snapshot.saleItems.filter((i) => i.invoiceId === invoice.id);
-    const html = buildInvoiceHtml(invoice, items, snapshot.settings);
-    if (window.ashriElectron?.printReceiptHtml) {
-      await window.ashriElectron.printReceiptHtml(html);
-    } else {
-      const win = window.open('', '_blank', 'width=420,height=680');
-      if (win) {
-        win.document.write(html);
-        win.document.close();
-        win.focus();
-        win.print();
-      }
     }
   };
 
@@ -258,7 +260,7 @@ export const PosPage: React.FC<PosPageProps> = ({
           {activeProducts.map((p) => (
             <GlassCard
               key={p.id}
-              interactive
+              interactive={canCreateInvoice}
               onClick={() => addProductToCart(p)}
               className="p-3.5 flex flex-col justify-between gap-2"
             >
@@ -369,25 +371,30 @@ export const PosPage: React.FC<PosPageProps> = ({
                         <Plus className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <span className="opacity-70">{t(lang, 'خصم:', 'Disc:')}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={line.lineDiscount}
-                        onChange={(e) => {
-                          const val = Math.max(0, Number(e.target.value || 0));
-                          setCart((prev) =>
-                            prev.map((x) =>
-                              x.product.id === line.product.id ? { ...x, lineDiscount: val } : x
-                            )
-                          );
-                        }}
-                        className="w-20 rounded-xl px-2 py-1 text-xs bg-white/75 dark:bg-black/30 border border-ashri-rose/30 tabular-nums"
-                      />
-                    </div>
+                    {canEditInvoiceDiscounts && (
+                      <div className="flex items-center gap-1">
+                        <span className="opacity-70">{t(lang, 'خصم:', 'Disc:')}</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={line.lineDiscount}
+                          onChange={(e) => {
+                            const val = Math.max(0, Number(e.target.value || 0));
+                            setCart((prev) =>
+                              prev.map((x) =>
+                                x.product.id === line.product.id ? { ...x, lineDiscount: val } : x
+                              )
+                            );
+                          }}
+                          className="w-20 rounded-xl px-2 py-1 text-xs bg-white/75 dark:bg-black/30 border border-ashri-rose/30 tabular-nums"
+                        />
+                      </div>
+                    )}
                     <span className="font-bold tabular-nums text-ashri-burgundy dark:text-ashri-rose">
-                      {formatCurrency(Math.max(0, line.product.sellingPrice * line.quantity - line.lineDiscount), currency)}
+                      {formatCurrency(
+                        Math.max(0, line.product.sellingPrice * line.quantity - (canEditInvoiceDiscounts ? line.lineDiscount : 0)),
+                        currency
+                      )}
                     </span>
                   </div>
                 </div>
@@ -398,16 +405,22 @@ export const PosPage: React.FC<PosPageProps> = ({
 
         <div className="space-y-3 pt-3 border-t border-ashri-rose/25">
           <div className="grid grid-cols-2 gap-2 text-xs">
-            <label className="space-y-1">
-              <span className="opacity-75">{t(lang, 'خصم الفاتورة', 'Invoice Discount')}</span>
-              <input
-                type="number"
-                min={0}
-                value={invoiceDiscount}
-                onChange={(e) => setInvoiceDiscount(Math.max(0, Number(e.target.value || 0)))}
-                className={GlassInputClass}
-              />
-            </label>
+            {canEditInvoiceDiscounts ? (
+              <label className="space-y-1">
+                <span className="opacity-75">{t(lang, 'خصم الفاتورة', 'Invoice Discount')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={invoiceDiscount}
+                  onChange={(e) => setInvoiceDiscount(Math.max(0, Number(e.target.value || 0)))}
+                  className={GlassInputClass}
+                />
+              </label>
+            ) : (
+              <div className="rounded-2xl px-3 py-2 bg-white/35 dark:bg-white/5 flex items-center text-[11px] opacity-70">
+                {t(lang, 'الخصومات تتطلب صلاحية تعديل الفواتير', 'Discounts require EDIT_INVOICE')}
+              </div>
+            )}
             <label className="space-y-1">
               <span className="opacity-75">{t(lang, 'ملاحظات', 'Notes')}</span>
               <input
@@ -485,55 +498,24 @@ export const PosPage: React.FC<PosPageProps> = ({
           <GlassButton
             size="lg"
             className="w-full"
-            disabled={cart.length === 0 || submitting}
+            disabled={cart.length === 0 || submitting || !canCreateInvoice}
             onClick={() => void handleCheckout()}
           >
             <CheckCircle2 className="w-5 h-5" />
-            {t(lang, 'إتمام البيع وإصدار الفاتورة', 'Complete Sale & Print')}
+            {t(lang, 'إتمام البيع ومعاينة الطباعة', 'Complete Sale & Print')}
           </GlassButton>
         </div>
       </GlassCard>
 
-      <GlassModal
-        open={receiptInvoice != null}
-        onClose={() => setReceiptInvoice(null)}
-        title={t(lang, 'تم إتمام عملية البيع بنجاح', 'Sale Completed Successfully')}
-        maxWidth="max-w-md"
-      >
-        {receiptInvoice && (
-          <div className="space-y-4">
-            <div className="rounded-2xl p-4 bg-ashri-blush/50 dark:bg-white/5 space-y-1.5 text-sm">
-              <div className="flex justify-between">
-                <span>{t(lang, 'رقم الفاتورة', 'Invoice #')}</span>
-                <strong className="tabular-nums">{receiptInvoice.invoiceNumber}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>{t(lang, 'العميل', 'Customer')}</span>
-                <strong>{receiptInvoice.customerName}</strong>
-              </div>
-              <div className="flex justify-between">
-                <span>{t(lang, 'الإجمالي', 'Total')}</span>
-                <strong className="tabular-nums text-ashri-burgundy dark:text-ashri-rose">
-                  {formatCurrency(receiptInvoice.totalAmount, currency)}
-                </strong>
-              </div>
-              <div className="flex justify-between">
-                <span>{t(lang, 'المدفوع', 'Paid')}</span>
-                <strong className="tabular-nums">{formatCurrency(receiptInvoice.paidAmount, currency)}</strong>
-              </div>
-            </div>
-            <div className="flex gap-2 justify-end">
-              <GlassButton variant="secondary" onClick={() => setReceiptInvoice(null)}>
-                {t(lang, 'إغلاق', 'Close')}
-              </GlassButton>
-              <GlassButton onClick={() => void handlePrint(receiptInvoice)}>
-                <Printer className="w-4 h-4" />
-                {t(lang, 'طباعة الإيصال', 'Print Receipt')}
-              </GlassButton>
-            </div>
-          </div>
-        )}
-      </GlassModal>
+      <ReceiptDialog
+        open={receiptState != null}
+        invoice={receiptState?.invoice ?? null}
+        items={receiptState?.items ?? []}
+        settings={snapshot.settings}
+        lang={lang}
+        onClose={() => setReceiptState(null)}
+        onToast={onToast}
+      />
     </div>
   );
 };

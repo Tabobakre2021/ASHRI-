@@ -7,6 +7,7 @@ import {
   FolderTree,
   Globe,
   LayoutDashboard,
+  LogOut,
   Moon,
   Package,
   Receipt,
@@ -28,73 +29,130 @@ import { UsersPage, SettingsPage } from './pages/AdminPages';
 import { CategoriesPage, InventoryPage, ProductsPage } from './pages/CatalogPages';
 import { DashboardPage } from './pages/DashboardPage';
 import { CashRegisterPage, ExpensesPage, ReportsPage } from './pages/FinancePages';
+import { LoginPage } from './pages/LoginPage';
 import { CustomersPage, PurchasesPage, ReturnsPage, SuppliersPage } from './pages/OperationsPages';
 import { PosPage } from './pages/PosPage';
 import { createStorageAdapter, isElectronRuntime } from './storage/StorageProvider';
+import { canAccessFinancials, hasPermission, roleLabel } from './storage/rbac';
 import type { AppPermission, AppSnapshot, UserAccount } from './storage/types';
 
 interface NavEntry {
   id: AppSection;
   icon: React.FC<{ className?: string }>;
-  requiredPermission?: AppPermission;
+  requiredAny?: AppPermission[];
 }
 
 const NAV_ITEMS: NavEntry[] = [
-  { id: 'dashboard', icon: LayoutDashboard },
-  { id: 'pos', icon: ShoppingBag, requiredPermission: 'SALES' },
-  { id: 'products', icon: Package, requiredPermission: 'PRODUCTS' },
-  { id: 'inventory', icon: Boxes, requiredPermission: 'INVENTORY' },
-  { id: 'categories', icon: FolderTree, requiredPermission: 'PRODUCTS' },
-  { id: 'purchases', icon: Truck, requiredPermission: 'PURCHASES' },
-  { id: 'suppliers', icon: UserCheck, requiredPermission: 'PURCHASES' },
-  { id: 'customers', icon: Users, requiredPermission: 'SALES' },
-  { id: 'returns', icon: RotateCcw, requiredPermission: 'SALES' },
-  { id: 'expenses', icon: Receipt, requiredPermission: 'EXPENSES' },
-  { id: 'cashRegister', icon: Wallet, requiredPermission: 'SALES' },
-  { id: 'reports', icon: BarChart3, requiredPermission: 'REPORTS' },
-  { id: 'users', icon: ShieldCheck, requiredPermission: 'USER_MANAGEMENT' },
-  { id: 'settings', icon: Settings, requiredPermission: 'SETTINGS' }
+  { id: 'dashboard', icon: LayoutDashboard, requiredAny: ['VIEW_DASHBOARD'] },
+  { id: 'pos', icon: ShoppingBag, requiredAny: ['VIEW_SALES', 'CREATE_INVOICE'] },
+  { id: 'products', icon: Package, requiredAny: ['VIEW_INVENTORY', 'ADD_PRODUCT', 'EDIT_PRODUCT'] },
+  { id: 'inventory', icon: Boxes, requiredAny: ['VIEW_INVENTORY', 'EDIT_PRODUCT'] },
+  { id: 'categories', icon: FolderTree, requiredAny: ['VIEW_INVENTORY', 'ADD_PRODUCT', 'EDIT_PRODUCT'] },
+  { id: 'purchases', icon: Truck, requiredAny: ['VIEW_FINANCIALS'] },
+  { id: 'suppliers', icon: UserCheck, requiredAny: ['VIEW_FINANCIALS'] },
+  { id: 'customers', icon: Users, requiredAny: ['VIEW_SALES', 'CREATE_INVOICE', 'VIEW_FINANCIALS'] },
+  { id: 'returns', icon: RotateCcw, requiredAny: ['CANCEL_INVOICE'] },
+  { id: 'expenses', icon: Receipt, requiredAny: ['VIEW_FINANCIALS'] },
+  { id: 'cashRegister', icon: Wallet, requiredAny: ['CREATE_INVOICE', 'VIEW_FINANCIALS'] },
+  { id: 'reports', icon: BarChart3, requiredAny: ['VIEW_REPORTS', 'VIEW_FINANCIALS'] },
+  { id: 'users', icon: ShieldCheck, requiredAny: ['USER_MANAGEMENT', 'EMPLOYEE_MANAGEMENT'] },
+  { id: 'settings', icon: Settings, requiredAny: ['SETTINGS', 'BACKUP_MANAGEMENT', 'DATA_WIPE'] }
 ];
+
+function isSectionAllowed(user: UserAccount, id: AppSection): boolean {
+  const entry = NAV_ITEMS.find((n) => n.id === id);
+  if (!entry) return false;
+  if (!entry.requiredAny || entry.requiredAny.length === 0) return true;
+  return entry.requiredAny.some((p) => hasPermission(user, p));
+}
+
+function firstPermittedSection(user: UserAccount): AppSection {
+  const first = NAV_ITEMS.find((n) => isSectionAllowed(user, n.id));
+  return first?.id ?? 'dashboard';
+}
 
 export const App: React.FC = () => {
   const adapter = useMemo(() => createStorageAdapter(), []);
-  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+  const [bootReady, setBootReady] = useState(false);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
+
+  const [preLoginLang, setPreLoginLang] = useState<Lang>('ar');
+  const [preLoginDark, setPreLoginDark] = useState(false);
+
   const [section, setSection] = useState<AppSection>('dashboard');
   const [globalSearch, setGlobalSearch] = useState('');
   const [showNotifications, setShowNotifications] = useState(false);
-  const [showSwitchModal, setShowSwitchModal] = useState(false);
-  const [loginUsername, setLoginUsername] = useState('admin');
-  const [loginPassword, setLoginPassword] = useState('');
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [clock, setClock] = useState(() => new Date());
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
-    window.setTimeout(() => setToast(null), 3200);
+    window.setTimeout(() => setToast(null), 3400);
   }, []);
 
-  const refresh = useCallback(async () => {
-    const snap = await adapter.getSnapshot();
-    setSnapshot(snap);
-  }, [adapter]);
+  const clearSessionState = useCallback((reason?: string) => {
+    setSessionToken(null);
+    setCurrentUser(null);
+    setSnapshot(null);
+    setGlobalSearch('');
+    setShowNotifications(false);
+    setShowAccountModal(false);
+    setShowLogoutConfirm(false);
+    setSection('dashboard');
+    if (reason) showToast(reason, true);
+  }, [showToast]);
+
+  const refresh = useCallback(async (overrideToken?: string) => {
+    const token = overrideToken ?? sessionToken;
+    if (!token) return;
+    try {
+      const validUser = await adapter.validateSession(token);
+      if (!validUser) {
+        clearSessionState('انتهت صلاحية الجلسة، يرجى إعادة تسجيل الدخول / Session expired');
+        return;
+      }
+      const snap = await adapter.getAuthorizedSnapshot(token);
+      setCurrentUser(validUser);
+      setSnapshot(snap);
+      setPreLoginLang(snap.settings.language);
+      setPreLoginDark(snap.settings.isDarkMode);
+      setSection((curr) => (isSectionAllowed(validUser, curr) ? curr : firstPermittedSection(validUser)));
+    } catch (err) {
+      clearSessionState(err instanceof Error ? err.message : 'Session expired');
+    }
+  }, [adapter, sessionToken, clearSessionState]);
 
   useEffect(() => {
     let mounted = true;
-    void adapter.initialize().then((snap) => {
-      if (!mounted) return;
-      setSnapshot(snap);
-      setCurrentUser(snap.users[0] ?? null);
+    void adapter.initialize().finally(() => {
+      if (mounted) setBootReady(true);
     });
-    const timer = window.setInterval(() => setClock(new Date()), 30_000);
+    const clockTimer = window.setInterval(() => setClock(new Date()), 30_000);
     return () => {
       mounted = false;
-      window.clearInterval(timer);
+      window.clearInterval(clockTimer);
     };
   }, [adapter]);
 
-  const lang: Lang = snapshot?.settings.language ?? 'ar';
-  const isDark = snapshot?.settings.isDarkMode ?? false;
+  // Periodic live session check to revoke session promptly if deactivated or tokenVersion bumped
+  useEffect(() => {
+    if (!sessionToken) return;
+    const poll = window.setInterval(() => {
+      void adapter.validateSession(sessionToken).then((u) => {
+        if (!u) {
+          clearSessionState('تم إنهاء الجلسة من الإدارة أو انتهت صلاحيتها / Session invalidated');
+        }
+      });
+    }, 15_000);
+    return () => window.clearInterval(poll);
+  }, [adapter, sessionToken, clearSessionState]);
+
+  const lang: Lang = snapshot?.settings.language ?? preLoginLang;
+  const isDark = snapshot?.settings.isDarkMode ?? preLoginDark;
 
   useEffect(() => {
     document.documentElement.dir = lang === 'ar' ? 'rtl' : 'ltr';
@@ -103,18 +161,20 @@ export const App: React.FC = () => {
   }, [lang, isDark]);
 
   const alerts = useMemo(() => {
-    if (!snapshot) return [];
+    if (!snapshot || !currentUser) return [];
     const list: string[] = [];
     const low = snapshot.products.filter((p) => !p.isArchived && p.quantity <= p.minStock);
     if (low.length > 0) {
       list.push(t(lang, `${low.length} منتج وصل للحد الأدنى للمخزون`, `${low.length} products are low on stock`));
     }
-    const debt = snapshot.customers.filter((c) => c.outstandingBalance > 0);
-    if (debt.length > 0) {
-      list.push(t(lang, `${debt.length} عملاء لديهم رصيد آجل مستحق`, `${debt.length} customers have credit balance due`));
+    if (canAccessFinancials(currentUser)) {
+      const debt = snapshot.customers.filter((c) => c.outstandingBalance > 0);
+      if (debt.length > 0) {
+        list.push(t(lang, `${debt.length} عملاء لديهم رصيد آجل مستحق`, `${debt.length} customers have credit balance due`));
+      }
     }
     return list;
-  }, [snapshot, lang]);
+  }, [snapshot, currentUser, lang]);
 
   const searchResults = useMemo(() => {
     const q = globalSearch.trim().toLowerCase();
@@ -124,56 +184,112 @@ export const App: React.FC = () => {
       .slice(0, 6);
   }, [snapshot, globalSearch]);
 
-  if (!snapshot || !currentUser) {
+  if (!bootReady) {
     return (
       <div className="h-screen flex flex-col items-center justify-center gap-4">
         <img src="./ashri-logo.jpg" alt="ASHRI BOUTIQUE" className="w-28 h-28 rounded-3xl bg-white p-2 shadow-xl object-contain" />
-        <p className="font-bold text-ashri-burgundy dark:text-ashri-rose">جاري تشغيل نظام أشري بوتيك...</p>
+        <p className="font-bold text-ashri-burgundy dark:text-ashri-rose">جاري تهيئة نظام أشري بوتيك...</p>
       </div>
     );
   }
 
-  const visibleNav = NAV_ITEMS.filter(
-    (item) => !item.requiredPermission || currentUser.permissions.includes(item.requiredPermission)
-  );
+  const handleLogin = async (username: string, password: string) => {
+    const res = await adapter.login(username, password);
+    if (!res.ok || !res.sessionToken || !res.user) {
+      return { ok: false, errorMessage: res.errorMessage };
+    }
+    const snap = await adapter.getAuthorizedSnapshot(res.sessionToken);
+    setSessionToken(res.sessionToken);
+    setCurrentUser(res.user);
+    setSnapshot(snap);
+    setPreLoginLang(snap.settings.language);
+    setPreLoginDark(snap.settings.isDarkMode);
+    setSection(firstPermittedSection(res.user));
+    showToast(t(snap.settings.language, `مرحباً ${res.user.fullName}`, `Welcome ${res.user.fullName}`));
+    return { ok: true };
+  };
+
+  const confirmLogout = async () => {
+    if (sessionToken) {
+      try {
+        await adapter.logout(sessionToken);
+      } catch {
+        // ignore
+      }
+    }
+    clearSessionState();
+    showToast(t(lang, 'تم تسجيل الخروج بنجاح', 'Signed out cleanly'));
+  };
+
+  if (!sessionToken || !currentUser || !snapshot) {
+    return (
+      <>
+        <LoginPage
+          lang={preLoginLang}
+          isDark={preLoginDark}
+          onToggleLanguage={() => setPreLoginLang((l) => (l === 'ar' ? 'en' : 'ar'))}
+          onToggleDark={() => setPreLoginDark((d) => !d)}
+          onLogin={handleLogin}
+        />
+        <AnimatePresence>
+          {toast && (
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 16 }}
+              className={`fixed bottom-5 end-5 z-50 px-4 py-3 rounded-2xl text-sm font-bold shadow-xl text-white ${
+                toast.isError ? 'bg-rose-700' : 'bg-ashri-burgundy'
+              }`}
+            >
+              {toast.msg}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </>
+    );
+  }
+
+  const visibleNav = NAV_ITEMS.filter((item) => isSectionAllowed(currentUser, item.id));
+  const safeSection = isSectionAllowed(currentUser, section) ? section : firstPermittedSection(currentUser);
 
   const toggleDark = () => {
-    void adapter
-      .updateSettings({ ...snapshot.settings, isDarkMode: !snapshot.settings.isDarkMode }, currentUser.id)
-      .then(refresh);
+    if (hasPermission(currentUser, 'SETTINGS')) {
+      void adapter
+        .updateSettings(sessionToken, { ...snapshot.settings, isDarkMode: !snapshot.settings.isDarkMode })
+        .then(() => refresh());
+    } else {
+      setPreLoginDark((d) => !d);
+      setSnapshot({ ...snapshot, settings: { ...snapshot.settings, isDarkMode: !snapshot.settings.isDarkMode } });
+    }
   };
 
   const toggleLanguage = () => {
     const nextLang = snapshot.settings.language === 'ar' ? 'en' : 'ar';
-    void adapter.updateSettings({ ...snapshot.settings, language: nextLang }, currentUser.id).then(refresh);
+    if (hasPermission(currentUser, 'SETTINGS')) {
+      void adapter.updateSettings(sessionToken, { ...snapshot.settings, language: nextLang }).then(() => refresh());
+    } else {
+      setPreLoginLang(nextLang);
+      setSnapshot({ ...snapshot, settings: { ...snapshot.settings, language: nextLang } });
+    }
   };
 
   const handleExportBackup = async () => {
-    const json = await adapter.exportBackupJson();
-    if (json) {
-      const blob = new Blob([json], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `ashri-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      a.click();
-      URL.revokeObjectURL(url);
+    try {
+      const json = await adapter.exportBackupJson(sessionToken);
+      if (json) {
+        const blob = new Blob([json], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `ashri-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+      }
+      await refresh();
+      showToast(t(lang, 'تم إنشاء النسخة الاحتياطية بنجاح', 'Encrypted checksum backup exported'));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Backup failed', true);
     }
-    showToast(t(lang, 'تم إنشاء النسخة الاحتياطية بنجاح', 'Encrypted checksum backup exported'));
-  };
-
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const user = await adapter.authenticateUser(loginUsername, loginPassword);
-    if (!user) {
-      showToast(t(lang, 'اسم المستخدم أو كلمة المرور غير صحيحة', 'Invalid credentials'), true);
-      return;
-    }
-    setCurrentUser(user);
-    setShowSwitchModal(false);
-    setLoginPassword('');
-    setSection('dashboard');
-    showToast(t(lang, `مرحباً ${user.fullName}`, `Welcome ${user.fullName}`));
   };
 
   return (
@@ -192,7 +308,7 @@ export const App: React.FC = () => {
           <nav className="space-y-1">
             {visibleNav.map((item) => {
               const Icon = item.icon;
-              const active = section === item.id;
+              const active = safeSection === item.id;
               return (
                 <button
                   key={item.id}
@@ -219,9 +335,20 @@ export const App: React.FC = () => {
           </nav>
         </div>
 
-        <div className="pt-3 border-t border-ashri-rose/25 text-[11px] opacity-75 flex items-center justify-between">
-          <span>{isElectronRuntime() ? 'SQLite Desktop' : 'IndexedDB Preview'}</span>
-          <span>v1.0.0</span>
+        <div className="pt-3 border-t border-ashri-rose/25 space-y-2">
+          <GlassButton
+            size="sm"
+            variant="danger"
+            className="w-full"
+            onClick={() => setShowLogoutConfirm(true)}
+          >
+            <LogOut className="w-4 h-4" />
+            {t(lang, 'تسجيل الخروج', 'Logout')}
+          </GlassButton>
+          <div className="text-[11px] opacity-75 flex items-center justify-between px-1">
+            <span>{isElectronRuntime() ? 'SQLite Desktop' : 'IndexedDB Preview'}</span>
+            <span>v2.0.0</span>
+          </div>
         </div>
       </aside>
 
@@ -231,7 +358,7 @@ export const App: React.FC = () => {
         <header className="liquid-glass rounded-3xl px-5 py-3 flex flex-wrap items-center justify-between gap-3 relative z-20">
           <div className="flex items-center gap-3">
             <h2 className="text-lg font-extrabold text-ashri-burgundy dark:text-ashri-rose">
-              {lang === 'ar' ? SECTION_TITLES[section].ar : SECTION_TITLES[section].en}
+              {lang === 'ar' ? SECTION_TITLES[safeSection].ar : SECTION_TITLES[safeSection].en}
             </h2>
             {snapshot.settings.demoModeEnabled && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-ashri-gold/20 text-ashri-gold border border-ashri-gold/30">
@@ -257,7 +384,7 @@ export const App: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setGlobalSearch('');
-                      setSection('products');
+                      if (isSectionAllowed(currentUser, 'products')) setSection('products');
                     }}
                     className="w-full text-start px-3 py-2 rounded-xl hover:bg-ashri-blush/60 dark:hover:bg-white/10 text-xs flex justify-between"
                   >
@@ -304,8 +431,8 @@ export const App: React.FC = () => {
               {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </GlassButton>
 
-            <GlassButton size="sm" variant="primary" onClick={() => setShowSwitchModal(true)}>
-              <span>{currentUser.username}</span>
+            <GlassButton size="sm" variant="primary" onClick={() => setShowAccountModal(true)}>
+              <span>{currentUser.fullName}</span>
             </GlassButton>
           </div>
         </header>
@@ -314,182 +441,207 @@ export const App: React.FC = () => {
         <main className="flex-1 overflow-y-auto pe-1 pb-4">
           <AnimatePresence mode="wait">
             <motion.div
-              key={section}
+              key={safeSection}
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={{ duration: 0.18 }}
             >
-              {section === 'dashboard' && (
+              {safeSection === 'dashboard' && (
                 <DashboardPage snapshot={snapshot} currentUser={currentUser} lang={lang} onNavigate={setSection} />
               )}
-              {section === 'pos' && (
+              {safeSection === 'pos' && (
                 <PosPage
                   snapshot={snapshot}
                   currentUser={currentUser}
                   lang={lang}
                   onCompleteSale={async (payload) => {
-                    const inv = await adapter.completeSale(payload);
+                    const inv = await adapter.completeSale(sessionToken, payload);
                     await refresh();
                     return inv;
                   }}
+                  onFetchInvoiceItems={(invoiceId) => adapter.getSaleItemsByInvoiceId(sessionToken, invoiceId)}
                   onToast={showToast}
                 />
               )}
-              {section === 'products' && (
+              {safeSection === 'products' && (
                 <ProductsPage
                   snapshot={snapshot}
                   currentUser={currentUser}
                   lang={lang}
                   onSaveProduct={async (p) => {
-                    await adapter.saveProduct(p, currentUser.id);
+                    await adapter.saveProduct(sessionToken, p);
                     await refresh();
                   }}
                   onToggleArchiveProduct={async (id) => {
-                    await adapter.toggleArchiveProduct(id, currentUser.id);
+                    await adapter.toggleArchiveProduct(sessionToken, id);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'inventory' && (
+              {safeSection === 'inventory' && (
                 <InventoryPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onAdjustStock={async (id, qty, reason) => {
-                    await adapter.adjustStock(id, qty, reason, currentUser.id);
+                    await adapter.adjustStock(sessionToken, id, qty, reason);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'categories' && (
+              {safeSection === 'categories' && (
                 <CategoriesPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onSaveCategory={async (c) => {
-                    await adapter.saveCategory(c);
+                    await adapter.saveCategory(sessionToken, c);
                     await refresh();
                   }}
                   onToggleArchiveCategory={async (id) => {
-                    await adapter.toggleArchiveCategory(id);
+                    await adapter.toggleArchiveCategory(sessionToken, id);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'purchases' && (
+              {safeSection === 'purchases' && (
                 <PurchasesPage
                   snapshot={snapshot}
                   currentUser={currentUser}
                   lang={lang}
                   onConfirmPurchase={async (p) => {
-                    await adapter.confirmPurchase(p);
+                    await adapter.confirmPurchase(sessionToken, p);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'suppliers' && (
+              {safeSection === 'suppliers' && (
                 <SuppliersPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onSaveSupplier={async (s) => {
-                    await adapter.saveSupplier(s);
+                    await adapter.saveSupplier(sessionToken, s);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'customers' && (
+              {safeSection === 'customers' && (
                 <CustomersPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onSaveCustomer={async (c) => {
-                    await adapter.saveCustomer(c);
+                    await adapter.saveCustomer(sessionToken, c);
                     await refresh();
                   }}
                   onSettleCustomer={async (id, amt) => {
-                    await adapter.settleCustomerBalance(id, amt, currentUser.id);
+                    await adapter.settleCustomerBalance(sessionToken, id, amt);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'returns' && (
+              {safeSection === 'returns' && (
                 <ReturnsPage
                   snapshot={snapshot}
                   currentUser={currentUser}
                   lang={lang}
                   onProcessReturn={async (p) => {
-                    await adapter.processReturn(p);
+                    await adapter.processReturn(sessionToken, p);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'expenses' && (
+              {safeSection === 'expenses' && (
                 <ExpensesPage
                   snapshot={snapshot}
                   currentUser={currentUser}
                   lang={lang}
                   onAddExpense={async (e) => {
-                    await adapter.addExpense(e);
+                    await adapter.addExpense(sessionToken, e);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'cashRegister' && (
+              {safeSection === 'cashRegister' && (
                 <CashRegisterPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onOpenShift={async (bal, n) => {
-                    await adapter.openCashShift(bal, n, currentUser.id);
+                    await adapter.openCashShift(sessionToken, bal, n);
                     await refresh();
                   }}
                   onCashMovement={async (tp, amt, r) => {
-                    await adapter.addCashMovement(tp, amt, r, currentUser.id);
+                    await adapter.addCashMovement(sessionToken, tp, amt, r);
                     await refresh();
                   }}
                   onCloseShift={async (bal, n) => {
-                    await adapter.closeCashShift(bal, n, currentUser.id);
+                    await adapter.closeCashShift(sessionToken, bal, n);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'reports' && (
-                <ReportsPage snapshot={snapshot} currentUser={currentUser} lang={lang} />
+              {safeSection === 'reports' && (
+                <ReportsPage
+                  snapshot={snapshot}
+                  currentUser={currentUser}
+                  lang={lang}
+                  onFetchInvoiceItems={(invoiceId) => adapter.getSaleItemsByInvoiceId(sessionToken, invoiceId)}
+                  onToast={showToast}
+                />
               )}
-              {section === 'users' && (
+              {safeSection === 'users' && (
                 <UsersPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onSaveUser={async (u) => {
-                    await adapter.saveUser(u, currentUser.id);
+                    await adapter.saveUser(sessionToken, u);
+                    await refresh();
+                  }}
+                  onToggleUserActive={async (id) => {
+                    await adapter.toggleUserActiveStatus(sessionToken, id);
+                    await refresh();
+                  }}
+                  onSaveRoleTemplates={async (templates, sync) => {
+                    await adapter.saveRolePermissionTemplates(sessionToken, templates, sync);
                     await refresh();
                   }}
                   onToast={showToast}
                 />
               )}
-              {section === 'settings' && (
+              {safeSection === 'settings' && (
                 <SettingsPage
                   snapshot={snapshot}
+                  currentUser={currentUser}
                   lang={lang}
                   onUpdateSettings={async (s) => {
-                    await adapter.updateSettings(s, currentUser.id);
+                    await adapter.updateSettings(sessionToken, s);
                     await refresh();
                   }}
-                  onResetDemo={async () => {
-                    await adapter.resetDemoData().then(setSnapshot);
+                  onResetDemo={async (pw) => {
+                    const updated = await adapter.resetDemoData(sessionToken, pw);
+                    setSnapshot(updated);
                   }}
-                  onClearDemo={async () => {
-                    await adapter.clearDemoData().then(setSnapshot);
+                  onClearDemo={async (pw) => {
+                    const updated = await adapter.clearDemoData(sessionToken, pw);
+                    setSnapshot(updated);
                   }}
                   onExportBackup={handleExportBackup}
-                  onRestoreBackup={async (json) => {
-                    await adapter.restoreBackupJson(json, currentUser.id).then(setSnapshot);
+                  onRestoreBackup={async (json, pw) => {
+                    const updated = await adapter.restoreBackupJson(sessionToken, json, pw);
+                    setSnapshot(updated);
                   }}
                   onToast={showToast}
                 />
@@ -499,38 +651,67 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* User Login / Switch Modal */}
+      {/* Account Profile Modal */}
       <GlassModal
-        open={showSwitchModal}
-        onClose={() => setShowSwitchModal(false)}
-        title={t(lang, 'تبديل المستخدم / تسجيل الدخول', 'Switch User / Authenticate')}
+        open={showAccountModal}
+        onClose={() => setShowAccountModal(false)}
+        title={t(lang, 'ملف الحساب والجلسة الحالية', 'Current User & Session')}
         maxWidth="max-w-md"
       >
-        <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-3 text-sm">
-          <p className="text-xs opacity-75">
+        <div className="space-y-4 text-sm">
+          <div className="rounded-2xl p-4 bg-ashri-blush/50 dark:bg-white/5 space-y-1.5">
+            <p className="font-bold text-base">{currentUser.fullName}</p>
+            <p className="text-xs opacity-75">@{currentUser.username} • {roleLabel(currentUser.role, lang)}</p>
+            {currentUser.employeeTitle && (
+              <p className="text-xs opacity-80">{currentUser.employeeTitle} ({currentUser.department})</p>
+            )}
+            <p className="text-xs font-semibold text-ashri-burgundy dark:text-ashri-rose pt-1">
+              {currentUser.permissions.length} {t(lang, 'صلاحية نشطة في هذه الجلسة', 'active permissions')}
+            </p>
+          </div>
+          <div className="flex justify-end gap-2">
+            <GlassButton variant="secondary" onClick={() => setShowAccountModal(false)}>
+              {t(lang, 'إغلاق', 'Close')}
+            </GlassButton>
+            <GlassButton
+              variant="danger"
+              onClick={() => {
+                setShowAccountModal(false);
+                setShowLogoutConfirm(true);
+              }}
+            >
+              <LogOut className="w-4 h-4" />
+              {t(lang, 'تسجيل الخروج', 'Logout')}
+            </GlassButton>
+          </div>
+        </div>
+      </GlassModal>
+
+      {/* Logout Confirmation Dialog */}
+      <GlassModal
+        open={showLogoutConfirm}
+        onClose={() => setShowLogoutConfirm(false)}
+        title={t(lang, 'تأكيد تسجيل الخروج', 'Confirm Logout')}
+        maxWidth="max-w-sm"
+      >
+        <div className="space-y-4 text-sm">
+          <p className="opacity-85">
             {t(
               lang,
-              'الحسابات الافتراضية للتجربة: admin / admin123 ، manager / manager123 ، cashier / cashier123',
-              'Demo accounts: admin/admin123, manager/manager123, cashier/cashier123'
+              'هل أنت متأكد من تسجيل الخروج؟ سيتم إنهاء جلستك الحالية ومسح بيانات الحساب الحساسة من الذاكرة مع الحفاظ على بيانات المتجر.',
+              'Are you sure you want to log out? Your active session token and sensitive state will be cleared while store records stay saved.'
             )}
           </p>
-          <input
-            value={loginUsername}
-            onChange={(e) => setLoginUsername(e.target.value)}
-            placeholder="Username"
-            className={GlassInputClass}
-          />
-          <input
-            type="password"
-            value={loginPassword}
-            onChange={(e) => setLoginPassword(e.target.value)}
-            placeholder="Password"
-            className={GlassInputClass}
-          />
-          <GlassButton type="submit" className="w-full">
-            {t(lang, 'تسجيل الدخول', 'Sign In')}
-          </GlassButton>
-        </form>
+          <div className="flex justify-end gap-2">
+            <GlassButton variant="secondary" onClick={() => setShowLogoutConfirm(false)}>
+              {t(lang, 'بقاء متصل', 'Stay Signed In')}
+            </GlassButton>
+            <GlassButton variant="danger" onClick={() => void confirmLogout()}>
+              <LogOut className="w-4 h-4" />
+              {t(lang, 'تأكيد الخروج', 'Sign Out')}
+            </GlassButton>
+          </div>
+        </div>
       </GlassModal>
 
       {/* Animated Toast */}

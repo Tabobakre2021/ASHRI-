@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
-import { Plus, RotateCcw, Truck, UserPlus } from 'lucide-react';
+import { Plus, Printer, RotateCcw, Truck, UserPlus } from 'lucide-react';
 import { GlassButton, GlassCard, GlassInputClass } from '../components/LiquidGlass';
 import { t, type Lang } from '../i18n/strings';
-import { formatCurrency } from '../storage/accounting';
+import { buildReturnReceiptHtml, formatCurrency, resolveBrowserLogoDataUri } from '../storage/accounting';
+import { canAccessFinancials, hasPermission } from '../storage/rbac';
 import type {
   AppSnapshot,
   Customer,
   PurchasePayload,
   RefundMethod,
   ReturnPayload,
+  ReturnRecord,
   Supplier,
   UserAccount
 } from '../storage/types';
@@ -32,6 +34,7 @@ export const PurchasesPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' |
   onConfirmPurchase,
   onToast
 }) => {
+  const canFin = canAccessFinancials(currentUser);
   const [supplierId, setSupplierId] = useState(snapshot.suppliers[0]?.id ?? 0);
   const [productId, setProductId] = useState(snapshot.products[0]?.id ?? 0);
   const [qty, setQty] = useState('10');
@@ -39,6 +42,14 @@ export const PurchasesPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' |
   const [paidAmount, setPaidAmount] = useState('');
   const [notes, setNotes] = useState('');
   const currency = snapshot.settings.currencyCode;
+
+  if (!canFin) {
+    return (
+      <GlassCard className="p-8 text-center text-sm opacity-80">
+        {t(lang, 'فواتير الشراء والتكاليف محصورة بالصلاحية المالية (VIEW_FINANCIALS)', 'Purchases require VIEW_FINANCIALS permission')}
+      </GlassCard>
+    );
+  }
 
   const submitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -112,16 +123,26 @@ export const PurchasesPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' |
   );
 };
 
-export const SuppliersPage: React.FC<Pick<OpsProps, 'snapshot' | 'lang' | 'onSaveSupplier' | 'onToast'>> = ({
+export const SuppliersPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' | 'lang' | 'onSaveSupplier' | 'onToast'>> = ({
   snapshot,
+  currentUser,
   lang,
   onSaveSupplier,
   onToast
 }) => {
+  const canFin = canAccessFinancials(currentUser);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
   const currency = snapshot.settings.currencyCode;
+
+  if (!canFin) {
+    return (
+      <GlassCard className="p-8 text-center text-sm opacity-80">
+        {t(lang, 'بيانات الموردين والذمم الدائنة محصورة بالصلاحية المالية (VIEW_FINANCIALS)', 'Suppliers require VIEW_FINANCIALS permission')}
+      </GlassCard>
+    );
+  }
 
   const addSup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,13 +180,16 @@ export const SuppliersPage: React.FC<Pick<OpsProps, 'snapshot' | 'lang' | 'onSav
   );
 };
 
-export const CustomersPage: React.FC<Pick<OpsProps, 'snapshot' | 'lang' | 'onSaveCustomer' | 'onSettleCustomer' | 'onToast'>> = ({
+export const CustomersPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' | 'lang' | 'onSaveCustomer' | 'onSettleCustomer' | 'onToast'>> = ({
   snapshot,
+  currentUser,
   lang,
   onSaveCustomer,
   onSettleCustomer,
   onToast
 }) => {
+  const canSeeFin = canAccessFinancials(currentUser);
+  const canSettle = canSeeFin || hasPermission(currentUser, 'EDIT_INVOICE');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
@@ -197,17 +221,19 @@ export const CustomersPage: React.FC<Pick<OpsProps, 'snapshot' | 'lang' | 'onSav
           <GlassCard key={c.id} className="p-4 space-y-2">
             <h4 className="font-bold">{c.name}</h4>
             <p className="text-xs opacity-75">{c.phone} • {c.address}</p>
-            <div className="text-xs space-y-1 pt-2 border-t border-ashri-rose/20 tabular-nums">
-              <div className="flex justify-between"><span>{t(lang, 'إجمالي المشتريات', 'Total Purchases')}</span><strong>{formatCurrency(c.totalPurchases, currency)}</strong></div>
-              <div className="flex justify-between"><span>{t(lang, 'المديونية المستحقة', 'Balance Due')}</span><strong className="text-rose-600">{formatCurrency(c.outstandingBalance, currency)}</strong></div>
-              <div className="flex justify-between"><span>{t(lang, 'رصيد المتجر', 'Store Credit')}</span><strong className="text-emerald-700 dark:text-emerald-400">{formatCurrency(c.storeCredit, currency)}</strong></div>
-            </div>
-            {c.outstandingBalance > 0 && (
+            {canSeeFin && (
+              <div className="text-xs space-y-1 pt-2 border-t border-ashri-rose/20 tabular-nums">
+                <div className="flex justify-between"><span>{t(lang, 'إجمالي المشتريات', 'Total Purchases')}</span><strong>{formatCurrency(c.totalPurchases, currency)}</strong></div>
+                <div className="flex justify-between"><span>{t(lang, 'المديونية المستحقة', 'Balance Due')}</span><strong className="text-rose-600">{formatCurrency(c.outstandingBalance, currency)}</strong></div>
+                <div className="flex justify-between"><span>{t(lang, 'رصيد المتجر', 'Store Credit')}</span><strong className="text-emerald-700 dark:text-emerald-400">{formatCurrency(c.storeCredit, currency)}</strong></div>
+              </div>
+            )}
+            {canSettle && c.outstandingBalance > 0 && (
               <GlassButton
                 size="sm"
                 variant="gold"
                 className="w-full mt-2"
-                onClick={() => void onSettleCustomer(c.id, c.outstandingBalance).then(() => onToast(t(lang, 'تم سداد الرصيد', 'Balance settled')))}
+                onClick={() => void onSettleCustomer(c.id, c.outstandingBalance).then(() => onToast(t(lang, 'تم سداد الرصيد', 'Balance settled'))).catch((e) => onToast(e.message, true))}
               >
                 {t(lang, 'تسوية المديونية بالكامل', 'Settle Full Balance')}
               </GlassButton>
@@ -226,6 +252,7 @@ export const ReturnsPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' | '
   onProcessReturn,
   onToast
 }) => {
+  const canReturn = hasPermission(currentUser, 'CANCEL_INVOICE');
   const [invoiceId, setInvoiceId] = useState<number>(snapshot.saleInvoices[0]?.id ?? 0);
   const [refundMethod, setRefundMethod] = useState<RefundMethod>('CASH');
   const [restockAccepted, setRestockAccepted] = useState(true);
@@ -233,7 +260,34 @@ export const ReturnsPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' | '
   const [returnQtyMap, setReturnQtyMap] = useState<Record<number, number>>({});
   const currency = snapshot.settings.currencyCode;
 
+  if (!canReturn) {
+    return (
+      <GlassCard className="p-8 text-center text-sm opacity-80">
+        {t(lang, 'المرتجعات وإلغاء الفواتير تتطلب صلاحية CANCEL_INVOICE', 'Returns require CANCEL_INVOICE permission')}
+      </GlassCard>
+    );
+  }
+
   const items = snapshot.saleItems.filter((i) => i.invoiceId === invoiceId);
+
+  const printReturn = async (rec: ReturnRecord) => {
+    const logo = await resolveBrowserLogoDataUri();
+    const html = buildReturnReceiptHtml(rec, snapshot.settings, snapshot.settings.printerFormat, logo);
+    if (window.ashriElectron?.printReceiptHtml) {
+      const res = await window.ashriElectron.printReceiptHtml(html, { format: snapshot.settings.printerFormat });
+      onToast(res.ok ? t(lang, `تمت طباعة إشعار المرتجع ${rec.returnNumber}`, `Printed ${rec.returnNumber}`) : res.message, !res.ok);
+    } else {
+      const win = window.open('', '_blank', 'width=440,height=640');
+      if (!win) {
+        onToast(t(lang, 'تم حظر نافذة الطباعة من المتصفح', 'Popup blocked'), true);
+        return;
+      }
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      window.setTimeout(() => win.print(), 200);
+    }
+  };
 
   const submitReturn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -320,12 +374,17 @@ export const ReturnsPage: React.FC<Pick<OpsProps, 'snapshot' | 'currentUser' | '
         <h3 className="font-bold text-base mb-4">{t(lang, 'سجل المرتجعات', 'Return History')}</h3>
         <div className="space-y-2 max-h-[60vh] overflow-y-auto">
           {snapshot.returnRecords.map((r) => (
-            <div key={r.id} className="flex items-center justify-between rounded-2xl px-4 py-3 bg-white/45 dark:bg-white/5 border border-ashri-rose/20 text-sm">
+            <div key={r.id} className="flex items-center justify-between gap-2 rounded-2xl px-4 py-3 bg-white/45 dark:bg-white/5 border border-ashri-rose/20 text-sm">
               <div>
                 <p className="font-bold tabular-nums">{r.returnNumber} ← {r.originalInvoiceNumber}</p>
                 <p className="text-xs opacity-75">{r.reason} • {r.refundMethod}</p>
               </div>
-              <strong className="text-rose-600 tabular-nums">{formatCurrency(r.totalRefund, currency)}</strong>
+              <div className="flex items-center gap-2">
+                <strong className="text-rose-600 tabular-nums">{formatCurrency(r.totalRefund, currency)}</strong>
+                <GlassButton size="sm" variant="secondary" onClick={() => void printReturn(r)}>
+                  <Printer className="w-3.5 h-3.5" />
+                </GlassButton>
+              </div>
             </div>
           ))}
         </div>

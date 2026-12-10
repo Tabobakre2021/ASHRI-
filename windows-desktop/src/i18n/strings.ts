@@ -33,9 +33,9 @@ export const SECTION_TITLES: Record<AppSection, SectionLabels> = {
   returns: { ar: 'المرتجعات والاستبدال', en: 'Returns & Exchanges' },
   expenses: { ar: 'المصروفات', en: 'Expenses' },
   cashRegister: { ar: 'الخزينة والورديات', en: 'Cash Register' },
-  reports: { ar: 'التقارير المالية', en: 'Reports' },
-  users: { ar: 'المستخدمين والصلاحيات', en: 'Users & Roles' },
-  settings: { ar: 'الإعدادات والنسخ الاحتياطي', en: 'Settings' }
+  reports: { ar: 'التقارير والفواتير', en: 'Reports & Invoices' },
+  users: { ar: 'إدارة المستخدمين والموظفين', en: 'User Management' },
+  settings: { ar: 'الإعدادات والنسخ الاحتياطي', en: 'Settings & Backups' }
 };
 
 export function t(lang: Lang, ar: string, en: string): string {

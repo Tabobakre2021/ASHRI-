@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.entity.AppPermission
 import com.example.data.entity.CategoryEntity
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassCard
@@ -56,6 +57,9 @@ fun CategoriesScreen(
     val products by viewModel.products.collectAsStateWithLifecycle()
     val palette = LocalAshriGlass.current
 
+    val canAdd = viewModel.hasPermission(AppPermission.ADD_PRODUCT)
+    val canEdit = viewModel.hasPermission(AppPermission.EDIT_PRODUCT)
+
     var editingCategory by remember { mutableStateOf<CategoryEntity?>(null) }
     var creatingNew by remember { mutableStateOf(false) }
 
@@ -69,10 +73,12 @@ fun CategoriesScreen(
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("${strings.navCategories} (${categories.size})", style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
-            Button(onClick = { creatingNew = true }, modifier = Modifier.testTag("categories_add_button")) {
-                Icon(Icons.Default.Add, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(strings.add)
+            if (canAdd) {
+                Button(onClick = { creatingNew = true }, modifier = Modifier.testTag("categories_add_button")) {
+                    Icon(Icons.Default.Add, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.add)
+                }
             }
         }
 
@@ -91,11 +97,13 @@ fun CategoriesScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             GlassBadge("$count", if (cat.isArchived) StatusCrimson else StatusEmerald)
-                            IconButton(onClick = { editingCategory = cat }, modifier = Modifier.minimumInteractiveComponentSize()) {
-                                Icon(Icons.Default.Edit, contentDescription = strings.edit)
-                            }
-                            IconButton(onClick = { viewModel.toggleArchiveCategory(cat) }, modifier = Modifier.minimumInteractiveComponentSize()) {
-                                Icon(if (cat.isArchived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = strings.archive)
+                            if (canEdit) {
+                                IconButton(onClick = { editingCategory = cat }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                                    Icon(Icons.Default.Edit, contentDescription = strings.edit)
+                                }
+                                IconButton(onClick = { viewModel.toggleArchiveCategory(cat) }, modifier = Modifier.minimumInteractiveComponentSize()) {
+                                    Icon(if (cat.isArchived) Icons.Default.Unarchive else Icons.Default.Archive, contentDescription = strings.archive)
+                                }
                             }
                         }
                     }

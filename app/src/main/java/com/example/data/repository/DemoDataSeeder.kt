@@ -39,7 +39,13 @@ object DemoDataSeeder {
                     fullName = "أمل الهادي (المدير العام)",
                     passwordHash = SecurityUtils.hashPassword("admin123"),
                     role = UserRole.ADMIN,
-                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.ADMIN))
+                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.ADMIN)),
+                    employeeTitle = "المدير العام",
+                    department = "الإدارة العليا",
+                    phone = "+249 91 234 5678",
+                    hireDate = "2024-01-10",
+                    salary = 450000.0,
+                    notes = "حساب المدير الرئيسي للنظام"
                 )
             )
             financeDao.insertUser(
@@ -48,7 +54,12 @@ object DemoDataSeeder {
                     fullName = "سارة مصطفى (مشرفة المتجر)",
                     passwordHash = SecurityUtils.hashPassword("manager123"),
                     role = UserRole.MANAGER,
-                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.MANAGER))
+                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.MANAGER)),
+                    employeeTitle = "مشرفة المتجر",
+                    department = "العمليات والمبيعات",
+                    phone = "+249 91 555 2020",
+                    hireDate = "2024-05-01",
+                    salary = 280000.0
                 )
             )
             financeDao.insertUser(
@@ -57,7 +68,40 @@ object DemoDataSeeder {
                     fullName = "رغد عمر (كاشير)",
                     passwordHash = SecurityUtils.hashPassword("cashier123"),
                     role = UserRole.CASHIER,
-                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.CASHIER))
+                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.CASHIER)),
+                    employeeTitle = "كاشير نقطة البيع",
+                    department = "المبيعات",
+                    phone = "+249 92 666 3030",
+                    hireDate = "2025-02-15",
+                    salary = 150000.0
+                )
+            )
+            financeDao.insertUser(
+                UserEntity(
+                    username = "accountant",
+                    fullName = "منى خالد (المحاسبة)",
+                    passwordHash = SecurityUtils.hashPassword("accountant123"),
+                    role = UserRole.ACCOUNTANT,
+                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.ACCOUNTANT)),
+                    employeeTitle = "محاسبة مالية",
+                    department = "الحسابات والمالية",
+                    phone = "+249 91 777 4040",
+                    hireDate = "2024-09-01",
+                    salary = 260000.0
+                )
+            )
+            financeDao.insertUser(
+                UserEntity(
+                    username = "employee",
+                    fullName = "داليا يوسف (موظفة المخزن)",
+                    passwordHash = SecurityUtils.hashPassword("employee123"),
+                    role = UserRole.EMPLOYEE,
+                    permissionsCsv = SecurityUtils.encodePermissions(SecurityUtils.defaultPermissionsForRole(UserRole.EMPLOYEE)),
+                    employeeTitle = "أمينة مخزن",
+                    department = "المستودع والتجهيز",
+                    phone = "+249 90 888 5050",
+                    hireDate = "2025-04-01",
+                    salary = 135000.0
                 )
             )
         }

@@ -3,9 +3,11 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Banknote,
+  Boxes,
   CalendarClock,
   CreditCard,
   DollarSign,
+  Lock,
   Package,
   ShoppingBag,
   TrendingUp
@@ -24,6 +26,7 @@ import {
 import { GlassButton, GlassCard } from '../components/LiquidGlass';
 import { t, type AppSection, type Lang } from '../i18n/strings';
 import { calculateAccounting, formatCurrency } from '../storage/accounting';
+import { canAccessFinancials, canViewProfitLoss, hasPermission } from '../storage/rbac';
 import type { AppSnapshot, UserAccount } from '../storage/types';
 
 interface DashboardPageProps {
@@ -42,7 +45,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   onNavigate
 }) => {
   const [period, setPeriod] = useState<DateFilter>('30d');
-  const canSeeProfit = currentUser.permissions.includes('PROFIT_VISIBILITY');
+  const canFin = canAccessFinancials(currentUser);
+  const canSeeProfit = canViewProfitLoss(currentUser);
+  const canReports = hasPermission(currentUser, 'VIEW_REPORTS');
+  const canPos = hasPermission(currentUser, 'CREATE_INVOICE');
+  const canInv = hasPermission(currentUser, 'VIEW_INVENTORY');
   const currency = snapshot.settings.currencyCode;
 
   const fromEpoch = useMemo(() => {
@@ -58,6 +65,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const summary = useMemo(() => calculateAccounting(snapshot, fromEpoch), [snapshot, fromEpoch]);
 
   const dailySeries = useMemo(() => {
+    if (!canFin && !canReports) return [];
     const map = new Map<string, { day: string; sales: number; profit: number }>();
     const filtered = snapshot.saleInvoices.filter((i) => !fromEpoch || i.createdAt >= fromEpoch);
     for (const inv of filtered) {
@@ -73,9 +81,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       map.set(key, existing);
     }
     return Array.from(map.values()).reverse().slice(-10);
-  }, [snapshot.saleInvoices, snapshot.saleItems, fromEpoch, lang]);
+  }, [snapshot.saleInvoices, snapshot.saleItems, fromEpoch, lang, canFin, canReports]);
 
   const categorySeries = useMemo(() => {
+    if (!canFin && !canReports) return [];
     const catTotals = new Map<number, number>();
     const prodCat = new Map<number, number>(snapshot.products.map((p) => [p.id, p.categoryId]));
     const filteredIds = new Set(snapshot.saleInvoices.filter((i) => !fromEpoch || i.createdAt >= fromEpoch).map((i) => i.id));
@@ -93,7 +102,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       .filter((c) => c.sales > 0)
       .sort((a, b) => b.sales - a.sales)
       .slice(0, 6);
-  }, [snapshot.categories, snapshot.products, snapshot.saleInvoices, snapshot.saleItems, fromEpoch, lang]);
+  }, [snapshot.categories, snapshot.products, snapshot.saleInvoices, snapshot.saleItems, fromEpoch, lang, canFin, canReports]);
 
   const lowStockProducts = useMemo(
     () => snapshot.products.filter((p) => !p.isArchived && p.quantity <= p.minStock),
@@ -106,12 +115,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   }, [snapshot.products]);
 
   const kpiCards = [
-    {
-      label: t(lang, 'صافي المبيعات', 'Net Sales'),
-      value: formatCurrency(summary.netSales, currency),
-      icon: TrendingUp,
-      accent: 'text-ashri-burgundy dark:text-ashri-rose'
-    },
+    ...(canFin || canReports
+      ? [
+          {
+            label: t(lang, 'صافي المبيعات', 'Net Sales'),
+            value: formatCurrency(summary.netSales, currency),
+            icon: TrendingUp,
+            accent: 'text-ashri-burgundy dark:text-ashri-rose'
+          }
+        ]
+      : []),
     ...(canSeeProfit
       ? [
           {
@@ -122,30 +135,47 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           }
         ]
       : []),
-    {
-      label: t(lang, 'المبيعات النقدية', 'Cash Collected'),
-      value: formatCurrency(summary.totalCashSales, currency),
-      icon: Banknote,
-      accent: 'text-ashri-gold'
-    },
-    {
-      label: t(lang, 'التحويلات البنكية', 'Bank Transfers'),
-      value: formatCurrency(summary.totalBankTransfers, currency),
-      icon: CreditCard,
-      accent: 'text-indigo-700 dark:text-indigo-300'
-    },
-    {
-      label: t(lang, 'قيمة المخزون', 'Inventory Value'),
-      value: formatCurrency(summary.inventoryValuation, currency),
-      icon: Package,
-      accent: 'text-ashri-burgundy dark:text-ashri-rose'
-    },
-    {
-      label: t(lang, 'المصروفات التشغيلية', 'Operating Expenses'),
-      value: formatCurrency(summary.operatingExpenses, currency),
-      icon: ShoppingBag,
-      accent: 'text-amber-700 dark:text-amber-400'
-    }
+    ...(canFin
+      ? [
+          {
+            label: t(lang, 'المبيعات النقدية', 'Cash Collected'),
+            value: formatCurrency(summary.totalCashSales, currency),
+            icon: Banknote,
+            accent: 'text-ashri-gold'
+          },
+          {
+            label: t(lang, 'التحويلات البنكية', 'Bank Transfers'),
+            value: formatCurrency(summary.totalBankTransfers, currency),
+            icon: CreditCard,
+            accent: 'text-indigo-700 dark:text-indigo-300'
+          },
+          {
+            label: t(lang, 'قيمة المخزون (بالتكلفة)', 'Inventory Valuation'),
+            value: formatCurrency(summary.inventoryValuation, currency),
+            icon: Package,
+            accent: 'text-ashri-burgundy dark:text-ashri-rose'
+          },
+          {
+            label: t(lang, 'المصروفات التشغيلية', 'Operating Expenses'),
+            value: formatCurrency(summary.operatingExpenses, currency),
+            icon: ShoppingBag,
+            accent: 'text-amber-700 dark:text-amber-400'
+          }
+        ]
+      : [
+          {
+            label: t(lang, 'المنتجات النشطة', 'Active Products'),
+            value: String(snapshot.products.filter((p) => !p.isArchived).length),
+            icon: Boxes,
+            accent: 'text-ashri-burgundy dark:text-ashri-rose'
+          },
+          {
+            label: t(lang, 'تنبيهات نقص المخزون', 'Low Stock Items'),
+            value: String(lowStockProducts.length),
+            icon: AlertTriangle,
+            accent: lowStockProducts.length > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700'
+          }
+        ])
   ];
 
   return (
@@ -170,10 +200,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           ))}
         </div>
         <div className="flex items-center gap-2">
-          <GlassButton variant="gold" size="sm" onClick={() => onNavigate('pos')}>
-            <ArrowUpRight className="w-4 h-4" />
-            {t(lang, 'فتح نقطة البيع', 'Open POS')}
-          </GlassButton>
+          {canPos && (
+            <GlassButton variant="gold" size="sm" onClick={() => onNavigate('pos')}>
+              <ArrowUpRight className="w-4 h-4" />
+              {t(lang, 'فتح نقطة البيع', 'Open POS')}
+            </GlassButton>
+          )}
         </div>
       </div>
 
@@ -194,66 +226,81 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         })}
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
-        <GlassCard className="p-5 xl:col-span-2">
-          <h3 className="text-base font-bold mb-4">
-            {t(lang, 'اتجاه المبيعات والأرباح', 'Sales & Profit Trend')}
-          </h3>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dailySeries}>
-                <defs>
-                  <linearGradient id="ashriSalesGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#8D1525" stopOpacity={0.38} />
-                    <stop offset="95%" stopColor="#8D1525" stopOpacity={0.02} />
-                  </linearGradient>
-                  <linearGradient id="ashriProfitGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#C6A16B" stopOpacity={0.35} />
-                    <stop offset="95%" stopColor="#C6A16B" stopOpacity={0.02} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                <XAxis dataKey="day" tick={{ fontSize: 11 }} />
-                <YAxis tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Area
-                  type="monotone"
-                  dataKey="sales"
-                  name={t(lang, 'المبيعات', 'Sales')}
-                  stroke="#8D1525"
-                  strokeWidth={2.5}
-                  fill="url(#ashriSalesGrad)"
-                />
-                {canSeeProfit && (
+      {canFin || canReports ? (
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+          <GlassCard className="p-5 xl:col-span-2">
+            <h3 className="text-base font-bold mb-4">
+              {canSeeProfit
+                ? t(lang, 'اتجاه المبيعات والأرباح', 'Sales & Profit Trend')
+                : t(lang, 'اتجاه المبيعات', 'Sales Trend')}
+            </h3>
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={dailySeries}>
+                  <defs>
+                    <linearGradient id="ashriSalesGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#8D1525" stopOpacity={0.38} />
+                      <stop offset="95%" stopColor="#8D1525" stopOpacity={0.02} />
+                    </linearGradient>
+                    <linearGradient id="ashriProfitGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="#C6A16B" stopOpacity={0.35} />
+                      <stop offset="95%" stopColor="#C6A16B" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
+                  <XAxis dataKey="day" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip />
                   <Area
                     type="monotone"
-                    dataKey="profit"
-                    name={t(lang, 'الربح', 'Profit')}
-                    stroke="#C6A16B"
-                    strokeWidth={2.2}
-                    fill="url(#ashriProfitGrad)"
+                    dataKey="sales"
+                    name={t(lang, 'المبيعات', 'Sales')}
+                    stroke="#8D1525"
+                    strokeWidth={2.5}
+                    fill="url(#ashriSalesGrad)"
                   />
-                )}
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </GlassCard>
+                  {canSeeProfit && (
+                    <Area
+                      type="monotone"
+                      dataKey="profit"
+                      name={t(lang, 'الربح', 'Profit')}
+                      stroke="#C6A16B"
+                      strokeWidth={2.2}
+                      fill="url(#ashriProfitGrad)"
+                    />
+                  )}
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </GlassCard>
 
-        <GlassCard className="p-5">
-          <h3 className="text-base font-bold mb-4">{t(lang, 'المبيعات حسب القسم', 'Sales by Category')}</h3>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={categorySeries} layout="vertical">
-                <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
-                <XAxis type="number" tick={{ fontSize: 11 }} />
-                <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="sales" name={t(lang, 'المبيعات', 'Sales')} fill="#8D1525" radius={[0, 10, 10, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          <GlassCard className="p-5">
+            <h3 className="text-base font-bold mb-4">{t(lang, 'المبيعات حسب القسم', 'Sales by Category')}</h3>
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={categorySeries} layout="vertical">
+                  <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.2} />
+                  <XAxis type="number" tick={{ fontSize: 11 }} />
+                  <YAxis type="category" dataKey="name" width={110} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="sales" name={t(lang, 'المبيعات', 'Sales')} fill="#8D1525" radius={[0, 10, 10, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </GlassCard>
+        </div>
+      ) : (
+        <GlassCard className="p-5 flex items-center gap-3 text-sm opacity-80">
+          <Lock className="w-5 h-5 text-ashri-burgundy dark:text-ashri-rose shrink-0" />
+          <span>
+            {t(
+              lang,
+              'البيانات المالية وإحصائيات الإيرادات والأرباح محجوبة وفق صلاحيات حسابك.',
+              'Financial analytics, revenue metrics, and profit charts are restricted for your role.'
+            )}
+          </span>
         </GlassCard>
-      </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         <GlassCard className="p-5">
@@ -262,9 +309,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <AlertTriangle className="w-4 h-4 text-amber-600" />
               {t(lang, 'تنبيهات المخزون والصلاحية', 'Inventory & Expiry Alerts')}
             </h3>
-            <GlassButton size="sm" variant="ghost" onClick={() => onNavigate('inventory')}>
-              {t(lang, 'عرض الكل', 'View All')}
-            </GlassButton>
+            {canInv && (
+              <GlassButton size="sm" variant="ghost" onClick={() => onNavigate('inventory')}>
+                {t(lang, 'عرض الكل', 'View All')}
+              </GlassButton>
+            )}
           </div>
           <div className="space-y-2 max-h-56 overflow-y-auto">
             {lowStockProducts.map((p) => (
@@ -301,33 +350,39 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </GlassCard>
 
-        <GlassCard className="p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-base font-bold">{t(lang, 'أحدث الفواتير', 'Recent Sales Invoices')}</h3>
-            <GlassButton size="sm" variant="ghost" onClick={() => onNavigate('reports')}>
-              {t(lang, 'التقارير', 'Reports')}
-            </GlassButton>
-          </div>
-          <div className="space-y-2 max-h-56 overflow-y-auto">
-            {snapshot.saleInvoices.slice(0, 6).map((inv) => (
-              <div
-                key={inv.id}
-                className="flex items-center justify-between rounded-2xl px-3.5 py-2.5 bg-white/45 dark:bg-white/5 border border-ashri-rose/20 text-sm"
-              >
-                <div>
-                  <p className="font-bold tabular-nums">{inv.invoiceNumber}</p>
-                  <p className="text-xs opacity-75">{inv.customerName} • {new Date(inv.createdAt).toLocaleString()}</p>
+        {(canFin || canReports) && (
+          <GlassCard className="p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold">{t(lang, 'أحدث الفواتير', 'Recent Sales Invoices')}</h3>
+              {canReports && (
+                <GlassButton size="sm" variant="ghost" onClick={() => onNavigate('reports')}>
+                  {t(lang, 'التقارير', 'Reports')}
+                </GlassButton>
+              )}
+            </div>
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {snapshot.saleInvoices.slice(0, 6).map((inv) => (
+                <div
+                  key={inv.id}
+                  className="flex items-center justify-between rounded-2xl px-3.5 py-2.5 bg-white/45 dark:bg-white/5 border border-ashri-rose/20 text-sm"
+                >
+                  <div>
+                    <p className="font-bold tabular-nums">{inv.invoiceNumber}</p>
+                    <p className="text-xs opacity-75">
+                      {inv.customerName} • {new Date(inv.createdAt).toLocaleString()}
+                    </p>
+                  </div>
+                  <div className="text-end">
+                    <p className="font-extrabold text-ashri-burgundy dark:text-ashri-rose tabular-nums">
+                      {formatCurrency(inv.totalAmount, currency)}
+                    </p>
+                    <p className="text-[11px] opacity-70">{inv.paymentMethod}</p>
+                  </div>
                 </div>
-                <div className="text-end">
-                  <p className="font-extrabold text-ashri-burgundy dark:text-ashri-rose tabular-nums">
-                    {formatCurrency(inv.totalAmount, currency)}
-                  </p>
-                  <p className="text-[11px] opacity-70">{inv.paymentMethod}</p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </GlassCard>
+              ))}
+            </div>
+          </GlassCard>
+        )}
       </div>
     </div>
   );

@@ -89,7 +89,10 @@ fun DashboardScreen(
     val palette = LocalAshriGlass.current
 
     var range by remember { mutableStateOf(DashRange.DAYS_30) }
-    val showProfit = viewModel.hasPermission(AppPermission.PROFIT_VISIBILITY)
+    val showProfit = viewModel.hasPermission(AppPermission.VIEW_PROFIT_LOSS)
+    val canSeeFinancials = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS)
+    val canSeeSales = viewModel.hasPermission(AppPermission.VIEW_SALES) || canSeeFinancials
+    val canCreatePos = viewModel.hasPermission(AppPermission.CREATE_INVOICE)
 
     val now = System.currentTimeMillis()
     val startOfToday = remember(now) {
@@ -132,7 +135,8 @@ fun DashboardScreen(
     }
 
     // 7-day trend points
-    val trendPoints = remember(invoices, saleItems, expenses) {
+    val trendPoints = remember(invoices, saleItems, expenses, showProfit, canSeeFinancials) {
+        if (!canSeeFinancials) return@remember emptyList()
         val dayFmt = SimpleDateFormat("dd/MM", Locale.US)
         (6 downTo 0).map { offset ->
             val dayStart = startOfToday - offset * 86_400_000L
@@ -140,13 +144,15 @@ fun DashboardScreen(
             val dayInvs = invoices.filter { it.createdAt in dayStart until dayEnd }
             val dayIds = dayInvs.map { it.id }.toSet()
             val daySales = dayInvs.sumOf { it.totalAmount }
-            val dayCogs = saleItems.filter { it.invoiceId in dayIds }
-                .sumOf { (it.quantity - it.returnedQuantity).coerceAtLeast(0) * it.historicalCost }
+            val dayCogs = if (showProfit) {
+                saleItems.filter { it.invoiceId in dayIds }
+                    .sumOf { (it.quantity - it.returnedQuantity).coerceAtLeast(0) * it.historicalCost }
+            } else 0.0
             val dayExp = expenses.filter { it.expenseDate in dayStart until dayEnd }.sumOf { it.amount }
             ChartBarPoint(
                 label = dayFmt.format(Date(dayStart)),
                 sales = daySales,
-                profit = (daySales - dayCogs - dayExp)
+                profit = if (showProfit) (daySales - dayCogs - dayExp) else 0.0
             )
         }
     }
@@ -218,16 +224,18 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Spacer(Modifier.width(10.dp))
-                    Button(
-                        onClick = { viewModel.navigate(AppDestination.POS) },
-                        shape = RoundedCornerShape(50),
-                        colors = ButtonDefaults.buttonColors(containerColor = AshriBurgundy),
-                        modifier = Modifier.testTag("dash_quick_pos")
-                    ) {
-                        Icon(Icons.Default.PointOfSale, contentDescription = strings.navPos)
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.navPos)
+                    if (canCreatePos) {
+                        Spacer(Modifier.width(10.dp))
+                        Button(
+                            onClick = { viewModel.navigate(AppDestination.POS) },
+                            shape = RoundedCornerShape(50),
+                            colors = ButtonDefaults.buttonColors(containerColor = AshriBurgundy),
+                            modifier = Modifier.testTag("dash_quick_pos")
+                        ) {
+                            Icon(Icons.Default.PointOfSale, contentDescription = strings.navPos)
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.navPos)
+                        }
                     }
                 }
             }
@@ -258,15 +266,21 @@ fun DashboardScreen(
                     else -> 2
                 }
                 val kpis = buildList {
-                    add(Triple(strings.todaySales, ExportPrintUtils.formatCurrency(todaySales, settings.currencyCode), Icons.Default.PointOfSale to AshriBurgundy))
-                    add(Triple(strings.monthlySales, ExportPrintUtils.formatCurrency(monthlySales, settings.currencyCode), Icons.AutoMirrored.Filled.TrendingUp to AshriChampagneGold))
+                    if (canSeeSales) {
+                        add(Triple(strings.todaySales, ExportPrintUtils.formatCurrency(todaySales, settings.currencyCode), Icons.Default.PointOfSale to AshriBurgundy))
+                        add(Triple(strings.monthlySales, ExportPrintUtils.formatCurrency(monthlySales, settings.currencyCode), Icons.AutoMirrored.Filled.TrendingUp to AshriChampagneGold))
+                    }
                     if (showProfit) {
                         add(Triple(strings.netProfit, ExportPrintUtils.formatCurrency(summary.netProfit, settings.currencyCode), Icons.Default.AttachMoney to StatusEmerald))
                     }
-                    add(Triple(strings.totalInvoices, filteredInvoiceCount.toString(), Icons.Default.ReceiptLong to AshriDustyRose))
+                    if (canSeeSales) {
+                        add(Triple(strings.totalInvoices, filteredInvoiceCount.toString(), Icons.Default.ReceiptLong to AshriDustyRose))
+                    }
                     add(Triple(strings.totalProducts, activeProducts.size.toString(), Icons.Default.ShoppingBag to AshriBurgundy))
-                    add(Triple(strings.inventoryValue, ExportPrintUtils.formatCurrency(summary.inventoryValuation, settings.currencyCode), Icons.Default.Inventory2 to AshriChampagneGold))
-                    add(Triple(strings.todayExpenses, ExportPrintUtils.formatCurrency(todayExpenses, settings.currencyCode), Icons.Default.AccountBalanceWallet to StatusAmber))
+                    if (canSeeFinancials) {
+                        add(Triple(strings.inventoryValue, ExportPrintUtils.formatCurrency(summary.inventoryValuation, settings.currencyCode), Icons.Default.Inventory2 to AshriChampagneGold))
+                        add(Triple(strings.todayExpenses, ExportPrintUtils.formatCurrency(todayExpenses, settings.currencyCode), Icons.Default.AccountBalanceWallet to StatusAmber))
+                    }
                     add(Triple("${strings.lowStockAlert} / ${strings.outOfStockAlert}", "$lowStockCount / $outOfStockCount", Icons.Default.WarningAmber to StatusCrimson))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -296,40 +310,42 @@ fun DashboardScreen(
             }
         }
 
-        item {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 780.dp
-                if (wide) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        LiquidGlassCard(modifier = Modifier.weight(1.3f)) {
-                            Text(strings.dailySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                            Spacer(Modifier.height(12.dp))
-                            SalesProfitTrendChart(trendPoints, settings.currencyCode)
-                        }
-                        LiquidGlassCard(modifier = Modifier.weight(1f)) {
-                            Text(strings.categorySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                            Spacer(Modifier.height(12.dp))
-                            if (categorySlices.isEmpty()) {
-                                Text(strings.noData, color = palette.textSecondary)
-                            } else {
-                                CategorySalesBreakdown(categorySlices, settings.currencyCode)
+        if (canSeeFinancials) {
+            item {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val wide = maxWidth >= 780.dp
+                    if (wide) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            LiquidGlassCard(modifier = Modifier.weight(1.3f)) {
+                                Text(strings.dailySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Spacer(Modifier.height(12.dp))
+                                SalesProfitTrendChart(trendPoints, settings.currencyCode)
+                            }
+                            LiquidGlassCard(modifier = Modifier.weight(1f)) {
+                                Text(strings.categorySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Spacer(Modifier.height(12.dp))
+                                if (categorySlices.isEmpty()) {
+                                    Text(strings.noData, color = palette.textSecondary)
+                                } else {
+                                    CategorySalesBreakdown(categorySlices, settings.currencyCode)
+                                }
                             }
                         }
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Text(strings.dailySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                            Spacer(Modifier.height(12.dp))
-                            SalesProfitTrendChart(trendPoints, settings.currencyCode)
-                        }
-                        LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-                            Text(strings.categorySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                            Spacer(Modifier.height(12.dp))
-                            if (categorySlices.isEmpty()) {
-                                Text(strings.noData, color = palette.textSecondary)
-                            } else {
-                                CategorySalesBreakdown(categorySlices, settings.currencyCode)
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(strings.dailySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Spacer(Modifier.height(12.dp))
+                                SalesProfitTrendChart(trendPoints, settings.currencyCode)
+                            }
+                            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                Text(strings.categorySalesChart, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                                Spacer(Modifier.height(12.dp))
+                                if (categorySlices.isEmpty()) {
+                                    Text(strings.noData, color = palette.textSecondary)
+                                } else {
+                                    CategorySalesBreakdown(categorySlices, settings.currencyCode)
+                                }
                             }
                         }
                     }
@@ -337,108 +353,117 @@ fun DashboardScreen(
             }
         }
 
-        item {
-            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text(strings.bestSellers, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                Spacer(Modifier.height(10.dp))
-                if (bestSellers.isEmpty()) {
-                    Text(strings.noData, color = palette.textSecondary)
-                } else {
-                    bestSellers.forEachIndexed { idx, (name, qty, total) ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                GlassBadge(text = "#${idx + 1}", color = AshriChampagneGold)
-                                Spacer(Modifier.width(10.dp))
-                                Text(name, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+        if (canSeeSales) {
+            item {
+                LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Text(strings.bestSellers, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    Spacer(Modifier.height(10.dp))
+                    if (bestSellers.isEmpty()) {
+                        Text(strings.noData, color = palette.textSecondary)
+                    } else {
+                        bestSellers.forEachIndexed { idx, (name, qty, total) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    GlassBadge(text = "#${idx + 1}", color = AshriChampagneGold)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text(name, style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                                }
+                                Text(
+                                    text = if (canSeeFinancials) "$qty • ${ExportPrintUtils.formatCurrency(total, settings.currencyCode)}" else "$qty",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
-                            Text(
-                                text = "$qty • ${ExportPrintUtils.formatCurrency(total, settings.currencyCode)}",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            if (idx < bestSellers.lastIndex) HorizontalDivider(color = palette.glassBorderSubtle.copy(alpha = 0.35f))
                         }
-                        if (idx < bestSellers.lastIndex) HorizontalDivider(color = palette.glassBorderSubtle.copy(alpha = 0.35f))
                     }
                 }
             }
         }
 
-        item {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 780.dp
-                val recentSalesCard: @Composable (Modifier) -> Unit = { mod ->
-                    LiquidGlassCard(modifier = mod) {
-                        Text(strings.recentSales, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Spacer(Modifier.height(10.dp))
-                        if (invoices.isEmpty()) {
-                            Text(strings.noData, color = palette.textSecondary)
-                        } else {
-                            invoices.take(5).forEach { inv ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(inv.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
-                                        Text("${inv.customerName} • ${ExportPrintUtils.formatDateTime(inv.createdAt)}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+        if (canSeeSales || canSeeFinancials) {
+            item {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val wide = maxWidth >= 780.dp
+                    val recentSalesCard: @Composable (Modifier) -> Unit = { mod ->
+                        LiquidGlassCard(modifier = mod) {
+                            Text(strings.recentSales, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Spacer(Modifier.height(10.dp))
+                            if (invoices.isEmpty()) {
+                                Text(strings.noData, color = palette.textSecondary)
+                            } else {
+                                invoices.take(5).forEach { inv ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(inv.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                                            Text("${inv.customerName} • ${ExportPrintUtils.formatDateTime(inv.createdAt)}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                                        }
+                                        Text(
+                                            ExportPrintUtils.formatCurrency(inv.totalAmount, settings.currencyCode),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = StatusEmerald
+                                        )
                                     }
-                                    Text(
-                                        ExportPrintUtils.formatCurrency(inv.totalAmount, settings.currencyCode),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = StatusEmerald
-                                    )
                                 }
                             }
                         }
                     }
-                }
-                val recentPurchasesCard: @Composable (Modifier) -> Unit = { mod ->
-                    LiquidGlassCard(modifier = mod) {
-                        Text(strings.recentPurchases, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
-                        Spacer(Modifier.height(10.dp))
-                        if (purchases.isEmpty()) {
-                            Text(strings.noData, color = palette.textSecondary)
-                        } else {
-                            purchases.take(5).forEach { pur ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(pur.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
-                                        Text("${pur.supplierName} • ${ExportPrintUtils.formatDate(pur.createdAt)}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    val recentPurchasesCard: @Composable (Modifier) -> Unit = { mod ->
+                        LiquidGlassCard(modifier = mod) {
+                            Text(strings.recentPurchases, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            Spacer(Modifier.height(10.dp))
+                            if (purchases.isEmpty()) {
+                                Text(strings.noData, color = palette.textSecondary)
+                            } else {
+                                purchases.take(5).forEach { pur ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pur.invoiceNumber, style = MaterialTheme.typography.labelLarge, color = palette.textPrimary)
+                                            Text("${pur.supplierName} • ${ExportPrintUtils.formatDate(pur.createdAt)}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                                        }
+                                        Text(
+                                            ExportPrintUtils.formatCurrency(pur.totalAmount, settings.currencyCode),
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = AshriChampagneGold
+                                        )
                                     }
-                                    Text(
-                                        ExportPrintUtils.formatCurrency(pur.totalAmount, settings.currencyCode),
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = AshriChampagneGold
-                                    )
                                 }
                             }
                         }
                     }
-                }
-                if (wide) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        recentSalesCard(Modifier.weight(1f))
-                        recentPurchasesCard(Modifier.weight(1f))
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        recentSalesCard(Modifier.fillMaxWidth())
-                        recentPurchasesCard(Modifier.fillMaxWidth())
+                    when {
+                        wide && canSeeSales && canSeeFinancials -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                recentSalesCard(Modifier.weight(1f))
+                                recentPurchasesCard(Modifier.weight(1f))
+                            }
+                        }
+                        canSeeSales && canSeeFinancials -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                recentSalesCard(Modifier.fillMaxWidth())
+                                recentPurchasesCard(Modifier.fillMaxWidth())
+                            }
+                        }
+                        canSeeSales -> recentSalesCard(Modifier.fillMaxWidth())
+                        else -> recentPurchasesCard(Modifier.fillMaxWidth())
                     }
                 }
             }

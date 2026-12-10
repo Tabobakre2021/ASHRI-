@@ -120,7 +120,24 @@ data class AppStrings(
     val receivablesLabel: String,
     val switchUser: String,
     val backupData: String,
-    val restoreData: String
+    val restoreData: String,
+    // Auth, Logout & Printing
+    val loginTitle: String,
+    val loginSubtitle: String,
+    val usernameLabel: String,
+    val passwordLabel: String,
+    val signInButton: String,
+    val logoutButton: String,
+    val logoutConfirmTitle: String,
+    val logoutConfirmMessage: String,
+    val employeeTitleLabel: String,
+    val departmentLabel: String,
+    val phoneLabel: String,
+    val hireDateLabel: String,
+    val salaryLabel: String,
+    val savePdf: String,
+    val printPreview: String,
+    val reprintInvoice: String
 )
 
 fun stringsFor(language: String): AppStrings {
@@ -145,7 +162,7 @@ fun stringsFor(language: String): AppStrings {
             navExpenses = "المصروفات",
             navCashRegister = "الخزينة والورديات",
             navReports = "التقارير",
-            navUsers = "المستخدمون",
+            navUsers = "المستخدمون والموظفون",
             navSettings = "الإعدادات",
             searchHint = "بحث بالاسم، SKU، أو الباركود...",
             save = "حفظ",
@@ -155,7 +172,7 @@ fun stringsFor(language: String): AppStrings {
             archive = "أرشفة",
             restore = "استعادة",
             close = "إغلاق",
-            print = "طباعة",
+            print = "طباعة الإيصال",
             exportCsv = "تصدير Excel (CSV)",
             all = "الكل",
             total = "الإجمالي",
@@ -237,7 +254,23 @@ fun stringsFor(language: String): AppStrings {
             receivablesLabel = "الذمم المدينة (العملاء)",
             switchUser = "تبديل المستخدم",
             backupData = "نسخ احتياطي (JSON)",
-            restoreData = "استعادة نسخة احتياطية"
+            restoreData = "استعادة نسخة احتياطية",
+            loginTitle = "تسجيل الدخول إلى النظام",
+            loginSubtitle = "نظام إدارة المبيعات والمخزون الآمن",
+            usernameLabel = "اسم المستخدم",
+            passwordLabel = "كلمة المرور",
+            signInButton = "تسجيل الدخول",
+            logoutButton = "تسجيل الخروج",
+            logoutConfirmTitle = "تأكيد تسجيل الخروج",
+            logoutConfirmMessage = "هل تريد إنهاء جلستك الحالية ومسح بيانات الجلسة من الذاكرة؟ تبقى بيانات المتجر محفوظة بأمان.",
+            employeeTitleLabel = "المسمى الوظيفي",
+            departmentLabel = "القسم",
+            phoneLabel = "رقم الهاتف",
+            hireDateLabel = "تاريخ التعيين",
+            salaryLabel = "الراتب الشهري",
+            savePdf = "حفظ PDF",
+            printPreview = "معاينة الطباعة",
+            reprintInvoice = "إعادة طباعة"
         )
     } else {
         AppStrings(
@@ -259,7 +292,7 @@ fun stringsFor(language: String): AppStrings {
             navExpenses = "Expenses",
             navCashRegister = "Cash Register",
             navReports = "Reports",
-            navUsers = "Users",
+            navUsers = "Users & Staff",
             navSettings = "Settings",
             searchHint = "Search by name, SKU, or barcode...",
             save = "Save",
@@ -269,7 +302,7 @@ fun stringsFor(language: String): AppStrings {
             archive = "Archive",
             restore = "Restore",
             close = "Close",
-            print = "Print",
+            print = "Print Receipt",
             exportCsv = "Export Excel (CSV)",
             all = "All",
             total = "Total",
@@ -314,7 +347,7 @@ fun stringsFor(language: String): AppStrings {
             mixed = "Mixed",
             creditSale = "Credit Sale",
             amountReceived = "Amount Received",
-            completeCheckout = "Complete Sale & Print Invoice",
+            completeCheckout = "Complete Sale & Issue Invoice",
             unknownBarcodeTitle = "Unknown Barcode",
             registerNewBarcodeProduct = "Register New Product with Barcode",
             invoiceReadyTitle = "Invoice Completed",
@@ -351,7 +384,23 @@ fun stringsFor(language: String): AppStrings {
             receivablesLabel = "Customer Receivables",
             switchUser = "Switch User",
             backupData = "Backup Snapshot (JSON)",
-            restoreData = "Restore Backup"
+            restoreData = "Restore Backup",
+            loginTitle = "Sign In to System",
+            loginSubtitle = "Secure Boutique POS & Inventory ERP",
+            usernameLabel = "Username",
+            passwordLabel = "Password",
+            signInButton = "Sign In",
+            logoutButton = "Logout",
+            logoutConfirmTitle = "Confirm Logout",
+            logoutConfirmMessage = "End your current session and clear in-memory session state? Your business records remain safely stored.",
+            employeeTitleLabel = "Job Title",
+            departmentLabel = "Department",
+            phoneLabel = "Phone",
+            hireDateLabel = "Hire Date",
+            salaryLabel = "Monthly Salary",
+            savePdf = "Save PDF",
+            printPreview = "Print Preview",
+            reprintInvoice = "Reprint"
         )
     }
 }

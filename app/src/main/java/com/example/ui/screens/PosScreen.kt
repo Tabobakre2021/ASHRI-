@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -29,11 +32,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingCartCheckout
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -56,6 +61,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -71,9 +77,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.entity.AppPermission
 import com.example.data.entity.PaymentMethod
 import com.example.data.entity.PrinterFormat
 import com.example.data.entity.ProductEntity
@@ -94,6 +102,7 @@ import com.example.ui.theme.LocalAshriGlass
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
 import com.example.ui.viewmodel.AshriViewModel
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,9 +117,14 @@ fun PosScreen(
     val cart by viewModel.cart.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val unknownBarcode by viewModel.unknownBarcodePrompt.collectAsStateWithLifecycle()
-    val completedInvoice by viewModel.completedInvoiceDialog.collectAsStateWithLifecycle()
+    val activeUser by viewModel.activeUser.collectAsStateWithLifecycle()
     val palette = LocalAshriGlass.current
-    val context = LocalContext.current
+
+    val canEditInvoice = viewModel.hasPermission(AppPermission.EDIT_INVOICE)
+    val canAddProduct = viewModel.hasPermission(AppPermission.ADD_PRODUCT)
+    val canCreateInvoice = viewModel.hasPermission(AppPermission.CREATE_INVOICE)
+    val canSeeFinancials = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS) ||
+        viewModel.hasPermission(AppPermission.VIEW_PROFIT_LOSS)
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategoryId by remember { mutableStateOf<Long?>(null) }
@@ -143,7 +157,7 @@ fun PosScreen(
     }
 
     val subtotal = remember(cart) { cart.sumOf { it.lineTotal } }
-    val invoiceDiscount = invoiceDiscountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+    val invoiceDiscount = if (canEditInvoice) (invoiceDiscountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0) else 0.0
     val grandTotal = (subtotal - invoiceDiscount).coerceAtLeast(0.0)
 
     LaunchedEffect(grandTotal, paymentMethod) {
@@ -177,7 +191,6 @@ fun PosScreen(
 
     val catalogPane: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Dedicated USB HID Keyboard-Wedge Scanner + Product Search
             LiquidGlassCard(contentPadding = PaddingValues(12.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -201,6 +214,7 @@ fun PosScreen(
                             }
                         },
                         singleLine = true,
+                        enabled = canCreateInvoice,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         keyboardActions = KeyboardActions(onDone = { submitScannerCode() }),
                         modifier = Modifier
@@ -260,7 +274,7 @@ fun PosScreen(
                     items(filteredProducts, key = { it.id }) { product ->
                         val cat = categoryMap[product.categoryId]
                         LiquidGlassCard(
-                            onClick = { viewModel.addToCart(product) },
+                            onClick = { if (canCreateInvoice) viewModel.addToCart(product) },
                             contentPadding = PaddingValues(10.dp),
                             modifier = Modifier.testTag("pos_product_card_${product.id}")
                         ) {
@@ -398,7 +412,6 @@ fun PosScreen(
             HorizontalDivider(color = palette.glassBorderSubtle.copy(alpha = 0.4f))
             Spacer(Modifier.height(8.dp))
 
-            // Payment & Totals section
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -451,14 +464,16 @@ fun PosScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = invoiceDiscountText,
-                        onValueChange = { invoiceDiscountText = it },
-                        label = { Text(strings.discount) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (canEditInvoice) {
+                        OutlinedTextField(
+                            value = invoiceDiscountText,
+                            onValueChange = { invoiceDiscountText = it },
+                            label = { Text(strings.discount) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     if (paymentMethod == PaymentMethod.CASH || paymentMethod == PaymentMethod.MIXED) {
                         OutlinedTextField(
                             value = cashReceivedText,
@@ -511,7 +526,7 @@ fun PosScreen(
                             notes = ""
                         )
                     },
-                    enabled = cart.isNotEmpty(),
+                    enabled = cart.isNotEmpty() && canCreateInvoice && activeUser != null,
                     colors = ButtonDefaults.buttonColors(containerColor = AshriBurgundy),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
@@ -559,11 +574,13 @@ fun PosScreen(
             title = { Text(strings.unknownBarcodeTitle) },
             text = { Text("${strings.barcode}: $code") },
             confirmButton = {
-                Button(onClick = {
-                    viewModel.dismissUnknownBarcode()
-                    showRegisterBarcodeProduct = code
-                }) {
-                    Text(strings.registerNewBarcodeProduct)
+                if (canAddProduct) {
+                    Button(onClick = {
+                        viewModel.dismissUnknownBarcode()
+                        showRegisterBarcodeProduct = code
+                    }) {
+                        Text(strings.registerNewBarcodeProduct)
+                    }
                 }
             },
             dismissButton = {
@@ -575,7 +592,7 @@ fun PosScreen(
     }
 
     // Quick register product with unknown barcode
-    if (showRegisterBarcodeProduct != null) {
+    if (showRegisterBarcodeProduct != null && canAddProduct) {
         ProductEditorDialog(
             existing = ProductEntity(
                 name = "",
@@ -589,6 +606,7 @@ fun PosScreen(
             ),
             categories = categories,
             strings = strings,
+            canSeeFinancials = canSeeFinancials,
             onDismiss = { showRegisterBarcodeProduct = null },
             onSave = { prod ->
                 viewModel.saveProduct(prod) {
@@ -596,23 +614,6 @@ fun PosScreen(
                     viewModel.handleBarcodeScan(prod.barcode)
                 }
             }
-        )
-    }
-
-    // Completed Invoice Preview & Print Dialog
-    if (completedInvoice != null) {
-        val (invoice, items) = completedInvoice!!
-        InvoiceReceiptDialog(
-            invoice = invoice,
-            items = items,
-            settings = settings,
-            strings = strings,
-            onPrint = { fmt ->
-                val logoUri = ExportPrintUtils.loadOfficialLogoDataUri(context)
-                val html = ExportPrintUtils.buildSaleInvoiceHtml(invoice, items, settings, fmt, logoUri)
-                ExportPrintUtils.printHtmlDocument(context, invoice.invoiceNumber, html)
-            },
-            onDismiss = { viewModel.dismissCompletedInvoice() }
         )
     }
 }
@@ -623,10 +624,40 @@ fun InvoiceReceiptDialog(
     items: List<SaleItemEntity>,
     settings: StoreSettingsEntity,
     strings: AppStrings,
-    onPrint: (PrinterFormat) -> Unit,
+    isPrinting: Boolean,
+    onSetPrinting: (Boolean) -> Unit,
+    onNotify: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedFormat by remember { mutableStateOf(settings.printerFormat) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var selectedFormat by remember(settings.printerFormat) { mutableStateOf(settings.printerFormat) }
+    var showPreviewSheet by remember { mutableStateOf(true) }
+
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val res = context.contentResolver.openOutputStream(uri)?.use { out ->
+                    ExportPrintUtils.generateSaleInvoicePdf(
+                        context = context,
+                        outputStream = out,
+                        invoice = invoice,
+                        items = items,
+                        settings = settings,
+                        format = selectedFormat
+                    )
+                } ?: Result.failure(IllegalStateException("تعذر فتح ملف الحفظ"))
+                res.onSuccess {
+                    onNotify(if (strings.isArabic) "تم حفظ الفاتورة بصيغة PDF بنجاح" else "Invoice PDF saved successfully", false)
+                }.onFailure { err ->
+                    onNotify(err.message ?: "تعذر حفظ ملف PDF", true)
+                }
+            }
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("${strings.invoiceReadyTitle} • ${invoice.invoiceNumber}") },
@@ -635,54 +666,140 @@ fun InvoiceReceiptDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AshriOfficialLogoBadge(cornerRadius = 14, modifier = Modifier.size(60.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Column {
-                        Text("${settings.storeNameAr} | ${settings.storeNameEn}", fontWeight = FontWeight.Bold, color = AshriBurgundy)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                        listOf(
+                            PrinterFormat.THERMAL_58MM to "58mm",
+                            PrinterFormat.THERMAL_80MM to "80mm",
+                            PrinterFormat.A4 to "A4"
+                        ).forEach { (fmt, label) ->
+                            GlassFilterChip(label, selectedFormat == fmt, { selectedFormat = fmt }, Modifier.weight(1f))
+                        }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    IconButton(
+                        onClick = { showPreviewSheet = !showPreviewSheet },
+                        modifier = Modifier.minimumInteractiveComponentSize().testTag("receipt_preview_toggle")
+                    ) {
+                        Icon(
+                            Icons.Default.Visibility,
+                            contentDescription = strings.printPreview,
+                            tint = if (showPreviewSheet) AshriBurgundy else LocalAshriGlass.current.textSecondary
+                        )
+                    }
+                }
+
+                LiquidGlassCard(
+                    tinted = showPreviewSheet,
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            AshriOfficialLogoBadge(cornerRadius = 14, modifier = Modifier.size(62.dp))
+                            Spacer(Modifier.height(4.dp))
+                            Text(settings.storeNameAr, fontWeight = FontWeight.Bold, color = AshriBurgundy)
+                            Text(settings.storeNameEn, style = MaterialTheme.typography.labelSmall, color = AshriChampagneGold)
+                            if (settings.address.isNotBlank()) {
+                                Text(settings.address, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                            }
+                            if (settings.phone.isNotBlank()) {
+                                Text(settings.phone, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        HorizontalDivider()
                         Text("${strings.date}: ${ExportPrintUtils.formatDateTime(invoice.createdAt)}", style = MaterialTheme.typography.bodySmall)
                         Text("${strings.navCustomers}: ${invoice.customerName}", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                HorizontalDivider()
-                items.forEach { item ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${item.productName} ×${item.quantity}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        Text(ExportPrintUtils.formatCurrency(item.lineTotal, settings.currencyCode), style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                HorizontalDivider()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(strings.total, fontWeight = FontWeight.Bold)
-                    Text(ExportPrintUtils.formatCurrency(invoice.totalAmount, settings.currencyCode), fontWeight = FontWeight.Bold, color = AshriBurgundy)
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(strings.paid)
-                    Text(ExportPrintUtils.formatCurrency(invoice.paidAmount, settings.currencyCode))
-                }
-                if (invoice.remainingBalance > 0) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(strings.remaining, color = StatusCrimson)
-                        Text(ExportPrintUtils.formatCurrency(invoice.remainingBalance, settings.currencyCode), color = StatusCrimson)
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        PrinterFormat.THERMAL_58MM to "58mm",
-                        PrinterFormat.THERMAL_80MM to "80mm",
-                        PrinterFormat.A4 to "A4"
-                    ).forEach { (fmt, label) ->
-                        GlassFilterChip(label, selectedFormat == fmt, { selectedFormat = fmt }, Modifier.weight(1f))
+                        Text("الكاشير / Cashier: ${invoice.cashierName} • ${invoice.paymentMethod.name}", style = MaterialTheme.typography.bodySmall)
+                        HorizontalDivider()
+                        if (items.isEmpty()) {
+                            Text(strings.noData, style = MaterialTheme.typography.bodySmall, color = StatusCrimson)
+                        } else {
+                            items.forEach { item ->
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${item.productName} ×${item.quantity}", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                    Text(ExportPrintUtils.formatCurrency(item.lineTotal, settings.currencyCode), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                        HorizontalDivider()
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.subtotal, style = MaterialTheme.typography.bodySmall)
+                            Text(ExportPrintUtils.formatCurrency(invoice.subtotal, settings.currencyCode), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (invoice.discount > 0.0) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(strings.discount, style = MaterialTheme.typography.bodySmall)
+                                Text("-${ExportPrintUtils.formatCurrency(invoice.discount, settings.currencyCode)}", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.total, fontWeight = FontWeight.Bold)
+                            Text(ExportPrintUtils.formatCurrency(invoice.totalAmount, settings.currencyCode), fontWeight = FontWeight.Bold, color = AshriBurgundy)
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(strings.paid)
+                            Text(ExportPrintUtils.formatCurrency(invoice.paidAmount, settings.currencyCode))
+                        }
+                        if (invoice.changeGiven > 0.01) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(strings.change, color = StatusEmerald)
+                                Text(ExportPrintUtils.formatCurrency(invoice.changeGiven, settings.currencyCode), color = StatusEmerald)
+                            }
+                        }
+                        if (invoice.remainingBalance > 0.01) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(strings.remaining, color = StatusCrimson)
+                                Text(ExportPrintUtils.formatCurrency(invoice.remainingBalance, settings.currencyCode), color = StatusCrimson)
+                            }
+                        }
+                        if (showPreviewSheet && settings.receiptFooter.isNotBlank()) {
+                            HorizontalDivider()
+                            Text(
+                                settings.receiptFooter,
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(onClick = { onPrint(selectedFormat) }, modifier = Modifier.testTag("invoice_print_button")) {
-                Icon(Icons.Default.Print, contentDescription = null)
-                Spacer(Modifier.width(6.dp))
-                Text(strings.print)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { savePdfLauncher.launch("${invoice.invoiceNumber}.pdf") },
+                    modifier = Modifier.testTag("invoice_save_pdf_button")
+                ) {
+                    Icon(Icons.Default.PictureAsPdf, contentDescription = strings.savePdf)
+                    Spacer(Modifier.width(4.dp))
+                    Text(strings.savePdf)
+                }
+                Button(
+                    onClick = {
+                        if (isPrinting) return@Button
+                        onSetPrinting(true)
+                        val logoUri = ExportPrintUtils.loadOfficialLogoDataUri(context)
+                        val html = ExportPrintUtils.buildSaleInvoiceHtml(invoice, items, settings, selectedFormat, logoUri)
+                        ExportPrintUtils.printHtmlDocument(context, invoice.invoiceNumber, html, selectedFormat) { res ->
+                            onSetPrinting(false)
+                            onNotify(res.message, !res.ok)
+                        }
+                    },
+                    enabled = !isPrinting,
+                    modifier = Modifier.testTag("invoice_print_button")
+                ) {
+                    Icon(Icons.Default.Print, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(strings.print)
+                }
             }
         },
         dismissButton = {
@@ -690,3 +807,4 @@ fun InvoiceReceiptDialog(
         }
     )
 }
+

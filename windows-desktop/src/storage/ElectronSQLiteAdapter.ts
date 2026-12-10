@@ -1,51 +1,72 @@
 import type {
   AppSnapshot,
+  AuthLoginResult,
   CashMovementType,
   CashShift,
   Category,
   CheckoutPayload,
   Customer,
   Expense,
+  GranularPermission,
   IStorageAdapter,
+  PdfSaveResult,
+  PrintReceiptOptions,
+  PrintResult,
+  PrinterFormat,
+  PrinterInfo,
   Product,
   PurchaseInvoice,
   PurchasePayload,
   ReturnPayload,
   ReturnRecord,
   SaleInvoice,
+  SaleItem,
   StoreSettings,
   Supplier,
-  UserAccount
+  UserAccount,
+  UserRole,
+  UserSaveInput
 } from './types';
 
 declare global {
   interface Window {
     ashriElectron?: {
-      initialize: () => Promise<AppSnapshot>;
-      getSnapshot: () => Promise<AppSnapshot>;
-      saveProduct: (product: Omit<Product, 'id' | 'createdAt'> & { id?: number }, userId: number) => Promise<Product>;
-      toggleArchiveProduct: (productId: number, userId: number) => Promise<void>;
-      adjustStock: (productId: number, newQty: number, reason: string, userId: number) => Promise<void>;
-      saveCategory: (category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) => Promise<Category>;
-      toggleArchiveCategory: (categoryId: number) => Promise<void>;
-      saveSupplier: (supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) => Promise<Supplier>;
-      confirmPurchase: (payload: PurchasePayload) => Promise<PurchaseInvoice>;
-      saveCustomer: (customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) => Promise<Customer>;
-      settleCustomerBalance: (customerId: number, amount: number, userId: number) => Promise<void>;
-      completeSale: (payload: CheckoutPayload) => Promise<SaleInvoice>;
-      processReturn: (payload: ReturnPayload) => Promise<ReturnRecord>;
-      addExpense: (expense: Omit<Expense, 'id' | 'createdAt'>) => Promise<Expense>;
-      openCashShift: (openingBalance: number, notes: string, userId: number) => Promise<CashShift>;
-      addCashMovement: (type: CashMovementType, amount: number, reason: string, userId: number) => Promise<void>;
-      closeCashShift: (actualBalance: number, notes: string, userId: number) => Promise<CashShift>;
-      saveUser: (user: Omit<UserAccount, 'id' | 'createdAt' | 'passwordHash'> & { id?: number; plainPassword?: string }, actorId: number) => Promise<UserAccount>;
-      authenticateUser: (username: string, password: string) => Promise<UserAccount | null>;
-      updateSettings: (settings: StoreSettings, actorId: number) => Promise<StoreSettings>;
-      resetDemoData: () => Promise<AppSnapshot>;
-      clearDemoData: () => Promise<AppSnapshot>;
-      exportBackupWithDialog: () => Promise<{ savedPath: string | null }>;
-      restoreBackupWithDialog: () => Promise<AppSnapshot | null>;
-      printReceiptHtml: (html: string) => Promise<void>;
+      initialize: () => Promise<void>;
+      login: (username: string, password: string) => Promise<AuthLoginResult>;
+      logout: (sessionToken: string) => Promise<void>;
+      validateSession: (sessionToken: string) => Promise<UserAccount | null>;
+      getAuthorizedSnapshot: (sessionToken: string) => Promise<AppSnapshot>;
+      getSaleItemsByInvoiceId: (sessionToken: string, invoiceId: number) => Promise<SaleItem[]>;
+      saveProduct: (sessionToken: string, product: Omit<Product, 'id' | 'createdAt'> & { id?: number }) => Promise<Product>;
+      toggleArchiveProduct: (sessionToken: string, productId: number) => Promise<void>;
+      adjustStock: (sessionToken: string, productId: number, newQty: number, reason: string) => Promise<void>;
+      saveCategory: (sessionToken: string, category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) => Promise<Category>;
+      toggleArchiveCategory: (sessionToken: string, categoryId: number) => Promise<void>;
+      saveSupplier: (sessionToken: string, supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) => Promise<Supplier>;
+      confirmPurchase: (sessionToken: string, payload: PurchasePayload) => Promise<PurchaseInvoice>;
+      saveCustomer: (sessionToken: string, customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) => Promise<Customer>;
+      settleCustomerBalance: (sessionToken: string, customerId: number, amount: number) => Promise<void>;
+      completeSale: (sessionToken: string, payload: CheckoutPayload) => Promise<SaleInvoice>;
+      processReturn: (sessionToken: string, payload: ReturnPayload) => Promise<ReturnRecord>;
+      addExpense: (sessionToken: string, expense: Omit<Expense, 'id' | 'createdAt'>) => Promise<Expense>;
+      openCashShift: (sessionToken: string, openingBalance: number, notes: string) => Promise<CashShift>;
+      addCashMovement: (sessionToken: string, type: CashMovementType, amount: number, reason: string) => Promise<void>;
+      closeCashShift: (sessionToken: string, actualBalance: number, notes: string) => Promise<CashShift>;
+      saveUser: (sessionToken: string, user: UserSaveInput) => Promise<UserAccount>;
+      toggleUserActiveStatus: (sessionToken: string, targetUserId: number) => Promise<UserAccount>;
+      saveRolePermissionTemplates: (
+        sessionToken: string,
+        templates: Record<UserRole, GranularPermission[]>,
+        syncExistingRoleUsers?: boolean
+      ) => Promise<StoreSettings>;
+      updateSettings: (sessionToken: string, settings: StoreSettings) => Promise<StoreSettings>;
+      resetDemoData: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot>;
+      clearDemoData: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot>;
+      exportBackupWithDialog: (sessionToken: string) => Promise<{ savedPath: string | null }>;
+      restoreBackupWithDialog: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot | null>;
+      getPrinters: () => Promise<PrinterInfo[]>;
+      printReceiptHtml: (html: string, options?: PrintReceiptOptions) => Promise<PrintResult>;
+      saveReceiptPdf: (html: string, suggestedName: string, format?: PrinterFormat) => Promise<PdfSaveResult>;
     };
   }
 }
@@ -57,33 +78,50 @@ export class ElectronSQLiteAdapter implements IStorageAdapter {
   }
 
   initialize = () => this.api.initialize();
-  getSnapshot = () => this.api.getSnapshot();
-  saveProduct = (p: Omit<Product, 'id' | 'createdAt'> & { id?: number }, userId: number) => this.api.saveProduct(p, userId);
-  toggleArchiveProduct = (productId: number, userId: number) => this.api.toggleArchiveProduct(productId, userId);
-  adjustStock = (productId: number, newQty: number, reason: string, userId: number) => this.api.adjustStock(productId, newQty, reason, userId);
-  saveCategory = (category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) => this.api.saveCategory(category);
-  toggleArchiveCategory = (categoryId: number) => this.api.toggleArchiveCategory(categoryId);
-  saveSupplier = (supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) => this.api.saveSupplier(supplier);
-  confirmPurchase = (payload: PurchasePayload) => this.api.confirmPurchase(payload);
-  saveCustomer = (customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) => this.api.saveCustomer(customer);
-  settleCustomerBalance = (customerId: number, amount: number, userId: number) => this.api.settleCustomerBalance(customerId, amount, userId);
-  completeSale = (payload: CheckoutPayload) => this.api.completeSale(payload);
-  processReturn = (payload: ReturnPayload) => this.api.processReturn(payload);
-  addExpense = (expense: Omit<Expense, 'id' | 'createdAt'>) => this.api.addExpense(expense);
-  openCashShift = (openingBalance: number, notes: string, userId: number) => this.api.openCashShift(openingBalance, notes, userId);
-  addCashMovement = (type: CashMovementType, amount: number, reason: string, userId: number) => this.api.addCashMovement(type, amount, reason, userId);
-  closeCashShift = (actualBalance: number, notes: string, userId: number) => this.api.closeCashShift(actualBalance, notes, userId);
-  saveUser = (user: Omit<UserAccount, 'id' | 'createdAt' | 'passwordHash'> & { id?: number; plainPassword?: string }, actorId: number) => this.api.saveUser(user, actorId);
-  authenticateUser = (username: string, password: string) => this.api.authenticateUser(username, password);
-  updateSettings = (settings: StoreSettings, actorId: number) => this.api.updateSettings(settings, actorId);
-  resetDemoData = () => this.api.resetDemoData();
-  clearDemoData = () => this.api.clearDemoData();
-  exportBackupJson = async () => {
-    await this.api.exportBackupWithDialog();
+  login = (username: string, password: string) => this.api.login(username, password);
+  logout = (sessionToken: string) => this.api.logout(sessionToken);
+  validateSession = (sessionToken: string) => this.api.validateSession(sessionToken);
+  getAuthorizedSnapshot = (sessionToken: string) => this.api.getAuthorizedSnapshot(sessionToken);
+  getSaleItemsByInvoiceId = (sessionToken: string, invoiceId: number) => this.api.getSaleItemsByInvoiceId(sessionToken, invoiceId);
+  saveProduct = (sessionToken: string, p: Omit<Product, 'id' | 'createdAt'> & { id?: number }) => this.api.saveProduct(sessionToken, p);
+  toggleArchiveProduct = (sessionToken: string, productId: number) => this.api.toggleArchiveProduct(sessionToken, productId);
+  adjustStock = (sessionToken: string, productId: number, newQty: number, reason: string) =>
+    this.api.adjustStock(sessionToken, productId, newQty, reason);
+  saveCategory = (sessionToken: string, category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) =>
+    this.api.saveCategory(sessionToken, category);
+  toggleArchiveCategory = (sessionToken: string, categoryId: number) => this.api.toggleArchiveCategory(sessionToken, categoryId);
+  saveSupplier = (sessionToken: string, supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) =>
+    this.api.saveSupplier(sessionToken, supplier);
+  confirmPurchase = (sessionToken: string, payload: PurchasePayload) => this.api.confirmPurchase(sessionToken, payload);
+  saveCustomer = (sessionToken: string, customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) =>
+    this.api.saveCustomer(sessionToken, customer);
+  settleCustomerBalance = (sessionToken: string, customerId: number, amount: number) =>
+    this.api.settleCustomerBalance(sessionToken, customerId, amount);
+  completeSale = (sessionToken: string, payload: CheckoutPayload) => this.api.completeSale(sessionToken, payload);
+  processReturn = (sessionToken: string, payload: ReturnPayload) => this.api.processReturn(sessionToken, payload);
+  addExpense = (sessionToken: string, expense: Omit<Expense, 'id' | 'createdAt'>) => this.api.addExpense(sessionToken, expense);
+  openCashShift = (sessionToken: string, openingBalance: number, notes: string) =>
+    this.api.openCashShift(sessionToken, openingBalance, notes);
+  addCashMovement = (sessionToken: string, type: CashMovementType, amount: number, reason: string) =>
+    this.api.addCashMovement(sessionToken, type, amount, reason);
+  closeCashShift = (sessionToken: string, actualBalance: number, notes: string) =>
+    this.api.closeCashShift(sessionToken, actualBalance, notes);
+  saveUser = (sessionToken: string, user: UserSaveInput) => this.api.saveUser(sessionToken, user);
+  toggleUserActiveStatus = (sessionToken: string, targetUserId: number) => this.api.toggleUserActiveStatus(sessionToken, targetUserId);
+  saveRolePermissionTemplates = (
+    sessionToken: string,
+    templates: Record<UserRole, GranularPermission[]>,
+    syncExistingRoleUsers = true
+  ) => this.api.saveRolePermissionTemplates(sessionToken, templates, syncExistingRoleUsers);
+  updateSettings = (sessionToken: string, settings: StoreSettings) => this.api.updateSettings(sessionToken, settings);
+  resetDemoData = (sessionToken: string, adminPassword: string) => this.api.resetDemoData(sessionToken, adminPassword);
+  clearDemoData = (sessionToken: string, adminPassword: string) => this.api.clearDemoData(sessionToken, adminPassword);
+  exportBackupJson = async (sessionToken: string) => {
+    await this.api.exportBackupWithDialog(sessionToken);
     return '';
   };
-  restoreBackupJson = async () => {
-    const res = await this.api.restoreBackupWithDialog();
-    return res ?? this.getSnapshot();
+  restoreBackupJson = async (sessionToken: string, _json: string, adminPassword: string) => {
+    const res = await this.api.restoreBackupWithDialog(sessionToken, adminPassword);
+    return res ?? this.api.getAuthorizedSnapshot(sessionToken);
   };
 }

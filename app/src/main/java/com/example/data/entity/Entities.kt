@@ -1,5 +1,6 @@
 package com.example.data.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -55,19 +56,37 @@ enum class CashMovementType {
 enum class UserRole {
     ADMIN,
     MANAGER,
-    CASHIER
+    CASHIER,
+    ACCOUNTANT,
+    EMPLOYEE
 }
 
 enum class AppPermission {
+    // Granular RBAC permissions
+    VIEW_DASHBOARD,
+    VIEW_SALES,
+    CREATE_INVOICE,
+    EDIT_INVOICE,
+    CANCEL_INVOICE,
+    VIEW_INVENTORY,
+    ADD_PRODUCT,
+    EDIT_PRODUCT,
+    VIEW_REPORTS,
+    VIEW_FINANCIALS,
+    VIEW_PROFIT_LOSS,
+    USER_MANAGEMENT,
+    EMPLOYEE_MANAGEMENT,
+    SETTINGS,
+    BACKUP_MANAGEMENT,
+    DATA_WIPE,
+    // Legacy compatibility tokens (kept so existing DB rows deserialize cleanly)
     SALES,
     PRODUCTS,
     INVENTORY,
     PURCHASES,
     EXPENSES,
     REPORTS,
-    PROFIT_VISIBILITY,
-    USER_MANAGEMENT,
-    SETTINGS
+    PROFIT_VISIBILITY
 }
 
 enum class PrinterFormat {
@@ -373,7 +392,15 @@ data class UserEntity(
     val role: UserRole,
     val permissionsCsv: String,
     val isActive: Boolean = true,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(defaultValue = "") val employeeTitle: String = "",
+    @ColumnInfo(defaultValue = "") val department: String = "",
+    @ColumnInfo(defaultValue = "") val phone: String = "",
+    @ColumnInfo(defaultValue = "") val hireDate: String = "",
+    @ColumnInfo(defaultValue = "0.0") val salary: Double = 0.0,
+    @ColumnInfo(defaultValue = "") val notes: String = "",
+    @ColumnInfo(defaultValue = "1") val tokenVersion: Int = 1,
+    @ColumnInfo(defaultValue = "0") val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "activity_logs")
@@ -403,5 +430,6 @@ data class StoreSettingsEntity(
     val allowNegativeStock: Boolean = false,
     val autoBackupEnabled: Boolean = true,
     val lastBackupAt: Long? = null,
-    val demoModeEnabled: Boolean = true
+    val demoModeEnabled: Boolean = true,
+    @ColumnInfo(defaultValue = "") val rolePermissionsJson: String = ""
 )

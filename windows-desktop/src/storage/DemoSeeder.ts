@@ -1,11 +1,62 @@
-import type { AppSnapshot, StoreSettings } from './types';
+import { defaultPermissionsForRole } from './rbac';
+import type { AppSnapshot, StoreSettings, UserAccount, UserRole } from './types';
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
 
 export async function sha256Hex(text: string): Promise<string> {
   const bytes = new TextEncoder().encode(text);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export async function hashPasswordWeb(password: string): Promise<string> {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const saltHex = bytesToHex(salt);
+  const hashHex = await sha256Hex(`${saltHex}:${password}`);
+  return `sha256$${saltHex}$${hashHex}`;
+}
+
+export function constantTimeStringEqual(a: string, b: string): boolean {
+  if (a.length === 0 || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export async function verifyPasswordWeb(
+  password: string,
+  stored: string
+): Promise<{ valid: boolean; needsRehash: boolean }> {
+  if (!stored) return { valid: false, needsRehash: false };
+  const parts = stored.split('$');
+  if (parts.length === 3 && parts[0] === 'sha256') {
+    const [, saltHex, expectedHex] = parts;
+    if (!saltHex || !expectedHex) return { valid: false, needsRehash: false };
+    const actualHex = await sha256Hex(`${saltHex}:${password}`);
+    return { valid: constantTimeStringEqual(actualHex, expectedHex), needsRehash: false };
+  }
+  if (parts.length === 2) {
+    const [salt, expectedHex] = parts;
+    const actualHex = await sha256Hex(`${salt}:${password}`);
+    const valid = constantTimeStringEqual(actualHex, expectedHex);
+    return { valid, needsRehash: valid };
+  }
+  // Legacy plaintext seeded record upgrade path
+  const valid = constantTimeStringEqual(password, stored);
+  return { valid, needsRehash: valid };
+}
+
+export function randomTokenHex(byteLen = 32): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return bytesToHex(bytes);
 }
 
 export const DEFAULT_SETTINGS: StoreSettings = {
@@ -24,8 +75,60 @@ export const DEFAULT_SETTINGS: StoreSettings = {
   allowNegativeStock: false,
   autoBackupEnabled: true,
   lastBackupAt: null,
-  demoModeEnabled: true
+  demoModeEnabled: true,
+  rolePermissionsJson: ''
 };
+
+export function createSeedUsers(now = Date.now()): Array<UserAccount & { plainPasswordSeed?: string }> {
+  const mk = (
+    id: number,
+    username: string,
+    fullName: string,
+    plain: string,
+    role: UserRole,
+    employeeTitle: string,
+    department: string,
+    phone: string,
+    salary: number
+  ): UserAccount => ({
+    id,
+    username,
+    fullName,
+    passwordHash: plain, // upgraded to sha256$ on initialize/save
+    role,
+    permissions: defaultPermissionsForRole(role),
+    isActive: true,
+    employeeTitle,
+    department,
+    phone,
+    hireDate: now,
+    salary,
+    notes: '',
+    tokenVersion: 1,
+    createdAt: now,
+    updatedAt: now
+  });
+
+  return [
+    mk(1, 'admin', 'أمل الهادي', 'admin123', 'ADMIN', 'المدير العام', 'الإدارة العليا', '+249 91 234 5678', 450000),
+    mk(2, 'manager', 'سارة مصطفى', 'manager123', 'MANAGER', 'مشرفة المتجر', 'إدارة المعرض', '+249 91 555 2201', 280000),
+    mk(3, 'cashier', 'رغد عمر', 'cashier123', 'CASHIER', 'أخصائية مبيعات وكاشير', 'المبيعات', '+249 91 555 2202', 165000),
+    mk(4, 'accountant', 'مها الفاضل', 'accountant123', 'ACCOUNTANT', 'المحاسبة المالية', 'الحسابات والمراجعة', '+249 91 555 2203', 240000),
+    mk(5, 'employee', 'شهد بكري', 'employee123', 'EMPLOYEE', 'منسقة مخزون ومستحضرات', 'المخزون والتنسيق', '+249 91 555 2204', 140000)
+  ];
+}
+
+export async function hashSeedUsers(users: UserAccount[]): Promise<UserAccount[]> {
+  return Promise.all(
+    users.map(async (u) => {
+      if (u.passwordHash.startsWith('sha256$')) return u;
+      return {
+        ...u,
+        passwordHash: await hashPasswordWeb(u.passwordHash)
+      };
+    })
+  );
+}
 
 export function createDemoSnapshot(includeDemoRecords = true): AppSnapshot {
   const now = Date.now();
@@ -43,38 +146,7 @@ export function createDemoSnapshot(includeDemoRecords = true): AppSnapshot {
     { id: 9, nameAr: 'منتجات أخرى', nameEn: 'Other Products', iconKey: 'other', isArchived: false, isDemo: false, createdAt: now }
   ];
 
-  const users = [
-    {
-      id: 1,
-      username: 'admin',
-      fullName: 'أمل الهادي (المدير العام)',
-      passwordHash: 'admin123',
-      role: 'ADMIN' as const,
-      permissions: ['SALES', 'PRODUCTS', 'INVENTORY', 'PURCHASES', 'EXPENSES', 'REPORTS', 'PROFIT_VISIBILITY', 'USER_MANAGEMENT', 'SETTINGS'] as const,
-      isActive: true,
-      createdAt: now
-    },
-    {
-      id: 2,
-      username: 'manager',
-      fullName: 'سارة مصطفى (مشرفة المتجر)',
-      passwordHash: 'manager123',
-      role: 'MANAGER' as const,
-      permissions: ['SALES', 'PRODUCTS', 'INVENTORY', 'PURCHASES', 'EXPENSES', 'REPORTS', 'PROFIT_VISIBILITY'] as const,
-      isActive: true,
-      createdAt: now
-    },
-    {
-      id: 3,
-      username: 'cashier',
-      fullName: 'رغد عمر (كاشير)',
-      passwordHash: 'cashier123',
-      role: 'CASHIER' as const,
-      permissions: ['SALES'] as const,
-      isActive: true,
-      createdAt: now
-    }
-  ].map((u) => ({ ...u, permissions: [...u.permissions] }));
+  const users = createSeedUsers(now);
 
   if (!includeDemoRecords) {
     return {

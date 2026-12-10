@@ -1,77 +1,106 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AppSnapshot,
+  AuthLoginResult,
   CashMovementType,
   CashShift,
   Category,
   CheckoutPayload,
   Customer,
   Expense,
+  GranularPermission,
+  PdfSaveResult,
+  PrintReceiptOptions,
+  PrintResult,
+  PrinterFormat,
+  PrinterInfo,
   Product,
   PurchaseInvoice,
   PurchasePayload,
   ReturnPayload,
   ReturnRecord,
   SaleInvoice,
+  SaleItem,
   StoreSettings,
   Supplier,
-  UserAccount
+  UserAccount,
+  UserRole,
+  UserSaveInput
 } from './types';
 
 export interface AshriElectronAPI {
-  initialize: () => Promise<AppSnapshot>;
-  getSnapshot: () => Promise<AppSnapshot>;
-  saveProduct: (product: Omit<Product, 'id' | 'createdAt'> & { id?: number }, userId: number) => Promise<Product>;
-  toggleArchiveProduct: (productId: number, userId: number) => Promise<void>;
-  adjustStock: (productId: number, newQty: number, reason: string, userId: number) => Promise<void>;
-  saveCategory: (category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) => Promise<Category>;
-  toggleArchiveCategory: (categoryId: number) => Promise<void>;
-  saveSupplier: (supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) => Promise<Supplier>;
-  confirmPurchase: (payload: PurchasePayload) => Promise<PurchaseInvoice>;
-  saveCustomer: (customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) => Promise<Customer>;
-  settleCustomerBalance: (customerId: number, amount: number, userId: number) => Promise<void>;
-  completeSale: (payload: CheckoutPayload) => Promise<SaleInvoice>;
-  processReturn: (payload: ReturnPayload) => Promise<ReturnRecord>;
-  addExpense: (expense: Omit<Expense, 'id' | 'createdAt'>) => Promise<Expense>;
-  openCashShift: (openingBalance: number, notes: string, userId: number) => Promise<CashShift>;
-  addCashMovement: (type: CashMovementType, amount: number, reason: string, userId: number) => Promise<void>;
-  closeCashShift: (actualBalance: number, notes: string, userId: number) => Promise<CashShift>;
-  saveUser: (user: Omit<UserAccount, 'id' | 'createdAt' | 'passwordHash'> & { id?: number; plainPassword?: string }, actorId: number) => Promise<UserAccount>;
-  authenticateUser: (username: string, password: string) => Promise<UserAccount | null>;
-  updateSettings: (settings: StoreSettings, actorId: number) => Promise<StoreSettings>;
-  resetDemoData: () => Promise<AppSnapshot>;
-  clearDemoData: () => Promise<AppSnapshot>;
-  exportBackupWithDialog: () => Promise<{ savedPath: string | null }>;
-  restoreBackupWithDialog: () => Promise<AppSnapshot | null>;
-  printReceiptHtml: (html: string) => Promise<void>;
+  initialize: () => Promise<void>;
+  login: (username: string, password: string) => Promise<AuthLoginResult>;
+  logout: (sessionToken: string) => Promise<void>;
+  validateSession: (sessionToken: string) => Promise<UserAccount | null>;
+  getAuthorizedSnapshot: (sessionToken: string) => Promise<AppSnapshot>;
+  getSaleItemsByInvoiceId: (sessionToken: string, invoiceId: number) => Promise<SaleItem[]>;
+  saveProduct: (sessionToken: string, product: Omit<Product, 'id' | 'createdAt'> & { id?: number }) => Promise<Product>;
+  toggleArchiveProduct: (sessionToken: string, productId: number) => Promise<void>;
+  adjustStock: (sessionToken: string, productId: number, newQty: number, reason: string) => Promise<void>;
+  saveCategory: (sessionToken: string, category: Omit<Category, 'id' | 'createdAt'> & { id?: number }) => Promise<Category>;
+  toggleArchiveCategory: (sessionToken: string, categoryId: number) => Promise<void>;
+  saveSupplier: (sessionToken: string, supplier: Omit<Supplier, 'id' | 'createdAt'> & { id?: number }) => Promise<Supplier>;
+  confirmPurchase: (sessionToken: string, payload: PurchasePayload) => Promise<PurchaseInvoice>;
+  saveCustomer: (sessionToken: string, customer: Omit<Customer, 'id' | 'createdAt'> & { id?: number }) => Promise<Customer>;
+  settleCustomerBalance: (sessionToken: string, customerId: number, amount: number) => Promise<void>;
+  completeSale: (sessionToken: string, payload: CheckoutPayload) => Promise<SaleInvoice>;
+  processReturn: (sessionToken: string, payload: ReturnPayload) => Promise<ReturnRecord>;
+  addExpense: (sessionToken: string, expense: Omit<Expense, 'id' | 'createdAt'>) => Promise<Expense>;
+  openCashShift: (sessionToken: string, openingBalance: number, notes: string) => Promise<CashShift>;
+  addCashMovement: (sessionToken: string, type: CashMovementType, amount: number, reason: string) => Promise<void>;
+  closeCashShift: (sessionToken: string, actualBalance: number, notes: string) => Promise<CashShift>;
+  saveUser: (sessionToken: string, user: UserSaveInput) => Promise<UserAccount>;
+  toggleUserActiveStatus: (sessionToken: string, targetUserId: number) => Promise<UserAccount>;
+  saveRolePermissionTemplates: (
+    sessionToken: string,
+    templates: Record<UserRole, GranularPermission[]>,
+    syncExistingRoleUsers?: boolean
+  ) => Promise<StoreSettings>;
+  updateSettings: (sessionToken: string, settings: StoreSettings) => Promise<StoreSettings>;
+  resetDemoData: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot>;
+  clearDemoData: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot>;
+  exportBackupWithDialog: (sessionToken: string) => Promise<{ savedPath: string | null }>;
+  restoreBackupWithDialog: (sessionToken: string, adminPassword: string) => Promise<AppSnapshot | null>;
+  getPrinters: () => Promise<PrinterInfo[]>;
+  printReceiptHtml: (html: string, options?: PrintReceiptOptions) => Promise<PrintResult>;
+  saveReceiptPdf: (html: string, suggestedName: string, format?: PrinterFormat) => Promise<PdfSaveResult>;
 }
 
 const api: AshriElectronAPI = {
   initialize: () => ipcRenderer.invoke('db:initialize'),
-  getSnapshot: () => ipcRenderer.invoke('db:getSnapshot'),
-  saveProduct: (product, userId) => ipcRenderer.invoke('db:saveProduct', product, userId),
-  toggleArchiveProduct: (productId, userId) => ipcRenderer.invoke('db:toggleArchiveProduct', productId, userId),
-  adjustStock: (productId, newQty, reason, userId) => ipcRenderer.invoke('db:adjustStock', productId, newQty, reason, userId),
-  saveCategory: (category) => ipcRenderer.invoke('db:saveCategory', category),
-  toggleArchiveCategory: (categoryId) => ipcRenderer.invoke('db:toggleArchiveCategory', categoryId),
-  saveSupplier: (supplier) => ipcRenderer.invoke('db:saveSupplier', supplier),
-  confirmPurchase: (payload) => ipcRenderer.invoke('db:confirmPurchase', payload),
-  saveCustomer: (customer) => ipcRenderer.invoke('db:saveCustomer', customer),
-  settleCustomerBalance: (customerId, amount, userId) => ipcRenderer.invoke('db:settleCustomerBalance', customerId, amount, userId),
-  completeSale: (payload) => ipcRenderer.invoke('db:completeSale', payload),
-  processReturn: (payload) => ipcRenderer.invoke('db:processReturn', payload),
-  addExpense: (expense) => ipcRenderer.invoke('db:addExpense', expense),
-  openCashShift: (openingBalance, notes, userId) => ipcRenderer.invoke('db:openCashShift', openingBalance, notes, userId),
-  addCashMovement: (type, amount, reason, userId) => ipcRenderer.invoke('db:addCashMovement', type, amount, reason, userId),
-  closeCashShift: (actualBalance, notes, userId) => ipcRenderer.invoke('db:closeCashShift', actualBalance, notes, userId),
-  saveUser: (user, actorId) => ipcRenderer.invoke('db:saveUser', user, actorId),
-  authenticateUser: (username, password) => ipcRenderer.invoke('db:authenticateUser', username, password),
-  updateSettings: (settings, actorId) => ipcRenderer.invoke('db:updateSettings', settings, actorId),
-  resetDemoData: () => ipcRenderer.invoke('db:resetDemoData'),
-  clearDemoData: () => ipcRenderer.invoke('db:clearDemoData'),
-  exportBackupWithDialog: () => ipcRenderer.invoke('app:exportBackup'),
-  restoreBackupWithDialog: () => ipcRenderer.invoke('app:restoreBackup'),
-  printReceiptHtml: (html) => ipcRenderer.invoke('app:printHtml', html)
+  login: (username, password) => ipcRenderer.invoke('auth:login', username, password),
+  logout: (sessionToken) => ipcRenderer.invoke('auth:logout', sessionToken),
+  validateSession: (sessionToken) => ipcRenderer.invoke('auth:validateSession', sessionToken),
+  getAuthorizedSnapshot: (sessionToken) => ipcRenderer.invoke('db:getAuthorizedSnapshot', sessionToken),
+  getSaleItemsByInvoiceId: (sessionToken, invoiceId) => ipcRenderer.invoke('db:getSaleItemsByInvoiceId', sessionToken, invoiceId),
+  saveProduct: (sessionToken, product) => ipcRenderer.invoke('db:saveProduct', sessionToken, product),
+  toggleArchiveProduct: (sessionToken, productId) => ipcRenderer.invoke('db:toggleArchiveProduct', sessionToken, productId),
+  adjustStock: (sessionToken, productId, newQty, reason) => ipcRenderer.invoke('db:adjustStock', sessionToken, productId, newQty, reason),
+  saveCategory: (sessionToken, category) => ipcRenderer.invoke('db:saveCategory', sessionToken, category),
+  toggleArchiveCategory: (sessionToken, categoryId) => ipcRenderer.invoke('db:toggleArchiveCategory', sessionToken, categoryId),
+  saveSupplier: (sessionToken, supplier) => ipcRenderer.invoke('db:saveSupplier', sessionToken, supplier),
+  confirmPurchase: (sessionToken, payload) => ipcRenderer.invoke('db:confirmPurchase', sessionToken, payload),
+  saveCustomer: (sessionToken, customer) => ipcRenderer.invoke('db:saveCustomer', sessionToken, customer),
+  settleCustomerBalance: (sessionToken, customerId, amount) => ipcRenderer.invoke('db:settleCustomerBalance', sessionToken, customerId, amount),
+  completeSale: (sessionToken, payload) => ipcRenderer.invoke('db:completeSale', sessionToken, payload),
+  processReturn: (sessionToken, payload) => ipcRenderer.invoke('db:processReturn', sessionToken, payload),
+  addExpense: (sessionToken, expense) => ipcRenderer.invoke('db:addExpense', sessionToken, expense),
+  openCashShift: (sessionToken, openingBalance, notes) => ipcRenderer.invoke('db:openCashShift', sessionToken, openingBalance, notes),
+  addCashMovement: (sessionToken, type, amount, reason) => ipcRenderer.invoke('db:addCashMovement', sessionToken, type, amount, reason),
+  closeCashShift: (sessionToken, actualBalance, notes) => ipcRenderer.invoke('db:closeCashShift', sessionToken, actualBalance, notes),
+  saveUser: (sessionToken, user) => ipcRenderer.invoke('db:saveUser', sessionToken, user),
+  toggleUserActiveStatus: (sessionToken, targetUserId) => ipcRenderer.invoke('db:toggleUserActiveStatus', sessionToken, targetUserId),
+  saveRolePermissionTemplates: (sessionToken, templates, syncExistingRoleUsers) =>
+    ipcRenderer.invoke('db:saveRolePermissionTemplates', sessionToken, templates, syncExistingRoleUsers),
+  updateSettings: (sessionToken, settings) => ipcRenderer.invoke('db:updateSettings', sessionToken, settings),
+  resetDemoData: (sessionToken, adminPassword) => ipcRenderer.invoke('db:resetDemoData', sessionToken, adminPassword),
+  clearDemoData: (sessionToken, adminPassword) => ipcRenderer.invoke('db:clearDemoData', sessionToken, adminPassword),
+  exportBackupWithDialog: (sessionToken) => ipcRenderer.invoke('app:exportBackup', sessionToken),
+  restoreBackupWithDialog: (sessionToken, adminPassword) => ipcRenderer.invoke('app:restoreBackup', sessionToken, adminPassword),
+  getPrinters: () => ipcRenderer.invoke('app:getPrinters'),
+  printReceiptHtml: (html, options) => ipcRenderer.invoke('app:printReceipt', html, options),
+  saveReceiptPdf: (html, suggestedName, format) => ipcRenderer.invoke('app:saveReceiptPdf', html, suggestedName, format)
 };
 
 contextBridge.exposeInMainWorld('ashriElectron', api);

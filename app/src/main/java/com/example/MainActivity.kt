@@ -38,10 +38,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AssignmentReturn
 import androidx.compose.material.icons.filled.Badge
@@ -57,12 +58,15 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -72,9 +76,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -92,10 +95,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -104,13 +105,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.entity.AppPermission
 import com.example.data.repository.ExportPrintUtils
+import com.example.data.repository.SecurityUtils
 import com.example.ui.components.AshriOfficialLogoBadge
 import com.example.ui.components.EmptyGlassState
 import com.example.ui.components.GlassBadge
 import com.example.ui.components.LiquidGlassBackground
 import com.example.ui.components.LiquidGlassCard
 import com.example.ui.components.ToastOverlayBanner
-import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.stringsFor
 import com.example.ui.screens.CashRegisterScreen
 import com.example.ui.screens.CategoriesScreen
@@ -118,6 +119,8 @@ import com.example.ui.screens.CustomersScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.InventoryScreen
+import com.example.ui.screens.InvoiceReceiptDialog
+import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.ProductsScreen
 import com.example.ui.screens.PurchasesScreen
@@ -127,9 +130,9 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SuppliersScreen
 import com.example.ui.screens.UsersScreen
 import com.example.ui.theme.AshriBoutiqueTheme
-import com.example.ui.theme.AshriBurgundy
 import com.example.ui.theme.AshriChampagneGold
 import com.example.ui.theme.LocalAshriGlass
+import com.example.ui.theme.StatusCrimson
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.AshriViewModel
 import kotlinx.coroutines.delay
@@ -149,8 +152,7 @@ class MainActivity : ComponentActivity() {
 private data class NavEntry(
     val dest: AppDestination,
     val label: String,
-    val icon: ImageVector,
-    val permission: AppPermission? = null
+    val icon: ImageVector
 )
 
 @Composable
@@ -158,9 +160,13 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val currentDest by viewModel.currentDestination.collectAsStateWithLifecycle()
     val activeUser by viewModel.activeUser.collectAsStateWithLifecycle()
+    val isAuthReady by viewModel.isAuthReady.collectAsStateWithLifecycle()
+    val isAuthenticating by viewModel.isAuthenticating.collectAsStateWithLifecycle()
+    val authError by viewModel.authError.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val toast by viewModel.toast.collectAsStateWithLifecycle()
-    val globalQuery by viewModel.globalSearchQuery.collectAsStateWithLifecycle()
+    val completedInvoice by viewModel.completedInvoiceDialog.collectAsStateWithLifecycle()
+    val isPrinting by viewModel.isPrinting.collectAsStateWithLifecycle()
 
     val strings = remember(settings.language) { stringsFor(settings.language) }
     val layoutDir = if (strings.isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -173,38 +179,81 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
         }
     }
 
-    val navEntries = remember(strings) {
-        listOf(
-            NavEntry(AppDestination.DASHBOARD, strings.navDashboard, Icons.Default.Dashboard),
-            NavEntry(AppDestination.POS, strings.navPos, Icons.Default.PointOfSale, AppPermission.SALES),
-            NavEntry(AppDestination.PRODUCTS, strings.navProducts, Icons.Default.ShoppingBag, AppPermission.PRODUCTS),
-            NavEntry(AppDestination.INVENTORY, strings.navInventory, Icons.Default.Inventory2, AppPermission.INVENTORY),
-            NavEntry(AppDestination.CATEGORIES, strings.navCategories, Icons.Default.Category, AppPermission.PRODUCTS),
-            NavEntry(AppDestination.PURCHASES, strings.navPurchases, Icons.Default.ReceiptLong, AppPermission.PURCHASES),
-            NavEntry(AppDestination.SUPPLIERS, strings.navSuppliers, Icons.Default.LocalShipping, AppPermission.PURCHASES),
-            NavEntry(AppDestination.CUSTOMERS, strings.navCustomers, Icons.Default.People, AppPermission.SALES),
-            NavEntry(AppDestination.RETURNS, strings.navReturns, Icons.Default.AssignmentReturn, AppPermission.SALES),
-            NavEntry(AppDestination.EXPENSES, strings.navExpenses, Icons.Default.AccountBalanceWallet, AppPermission.EXPENSES),
-            NavEntry(AppDestination.CASH_REGISTER, strings.navCashRegister, Icons.Default.Storefront, AppPermission.SALES),
-            NavEntry(AppDestination.REPORTS, strings.navReports, Icons.Default.Assessment, AppPermission.REPORTS),
-            NavEntry(AppDestination.USERS, strings.navUsers, Icons.Default.Badge, AppPermission.USER_MANAGEMENT),
-            NavEntry(AppDestination.SETTINGS, strings.navSettings, Icons.Default.Settings, AppPermission.SETTINGS)
-        )
-    }
-
-    // BackHandler returns from secondary destinations back to Dashboard
-    BackHandler(enabled = currentDest != AppDestination.DASHBOARD) {
-        viewModel.navigate(AppDestination.DASHBOARD)
-    }
-
     AshriBoutiqueTheme(darkTheme = settings.isDarkMode) {
         CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
             val palette = LocalAshriGlass.current
+
+            if (!isAuthReady) {
+                LiquidGlassBackground {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            AshriOfficialLogoBadge(cornerRadius = 22, modifier = Modifier.size(96.dp))
+                            CircularProgressIndicator(color = palette.accentPrimary)
+                        }
+                    }
+                }
+                return@CompositionLocalProvider
+            }
+
+            val loggedInUser = activeUser
+            if (loggedInUser == null || !loggedInUser.isActive) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    LoginScreen(
+                        strings = strings,
+                        storeNameAr = settings.storeNameAr,
+                        storeNameEn = settings.storeNameEn,
+                        isLoading = isAuthenticating,
+                        errorMessage = authError,
+                        onLogin = { u, p -> viewModel.login(u, p) },
+                        onClearError = { viewModel.clearAuthError() }
+                    )
+                    ToastOverlayBanner(
+                        message = toast?.text,
+                        isError = toast?.isError == true,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 24.dp)
+                    )
+                }
+                return@CompositionLocalProvider
+            }
+
+            val navEntries = remember(strings) {
+                listOf(
+                    NavEntry(AppDestination.DASHBOARD, strings.navDashboard, Icons.Default.Dashboard),
+                    NavEntry(AppDestination.POS, strings.navPos, Icons.Default.PointOfSale),
+                    NavEntry(AppDestination.PRODUCTS, strings.navProducts, Icons.Default.ShoppingBag),
+                    NavEntry(AppDestination.INVENTORY, strings.navInventory, Icons.Default.Inventory2),
+                    NavEntry(AppDestination.CATEGORIES, strings.navCategories, Icons.Default.Category),
+                    NavEntry(AppDestination.PURCHASES, strings.navPurchases, Icons.Default.ReceiptLong),
+                    NavEntry(AppDestination.SUPPLIERS, strings.navSuppliers, Icons.Default.LocalShipping),
+                    NavEntry(AppDestination.CUSTOMERS, strings.navCustomers, Icons.Default.People),
+                    NavEntry(AppDestination.RETURNS, strings.navReturns, Icons.Default.AssignmentReturn),
+                    NavEntry(AppDestination.EXPENSES, strings.navExpenses, Icons.Default.AccountBalanceWallet),
+                    NavEntry(AppDestination.CASH_REGISTER, strings.navCashRegister, Icons.Default.Storefront),
+                    NavEntry(AppDestination.REPORTS, strings.navReports, Icons.Default.Assessment),
+                    NavEntry(AppDestination.USERS, strings.navUsers, Icons.Default.Badge),
+                    NavEntry(AppDestination.SETTINGS, strings.navSettings, Icons.Default.Settings)
+                )
+            }
+
+            val firstAllowedDest = remember(loggedInUser) { viewModel.firstPermittedDestinationFor(loggedInUser) }
+            val safeDest = if (viewModel.isDestinationAllowed(loggedInUser, currentDest)) currentDest else firstAllowedDest
+
+            BackHandler(enabled = safeDest != firstAllowedDest) {
+                viewModel.navigate(firstAllowedDest)
+            }
+
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
             var showNotifications by remember { mutableStateOf(false) }
+            var showProfileMenu by remember { mutableStateOf(false) }
+            var showLogoutConfirm by remember { mutableStateOf(false) }
 
-            val currentTitle = navEntries.firstOrNull { it.dest == currentDest }?.label ?: strings.navDashboard
+            val currentTitle = navEntries.firstOrNull { it.dest == safeDest }?.label ?: strings.navDashboard
 
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val showPermanentSidebar = maxWidth >= 880.dp
@@ -212,7 +261,7 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                 val sidebarContent: @Composable (Boolean) -> Unit = { closeDrawerOnSelect ->
                     LiquidGlassCard(
                         modifier = Modifier
-                            .width(248.dp)
+                            .width(256.dp)
                             .fillMaxHeight()
                             .padding(10.dp),
                         strong = true,
@@ -228,7 +277,7 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                 cornerRadius = 20,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(104.dp)
+                                    .height(96.dp)
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
@@ -252,9 +301,9 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                             verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             items(navEntries) { entry ->
-                                val allowed = entry.permission == null || viewModel.hasPermission(entry.permission)
+                                val allowed = viewModel.isDestinationAllowed(loggedInUser, entry.dest)
                                 if (allowed) {
-                                    val selected = currentDest == entry.dest
+                                    val selected = safeDest == entry.dest
                                     val pillBg by animateColorAsState(
                                         targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent,
                                         animationSpec = tween(220),
@@ -296,6 +345,22 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                 }
                             }
                         }
+
+                        HorizontalDivider(color = palette.glassBorderSubtle.copy(alpha = 0.45f))
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { showLogoutConfirm = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = StatusCrimson),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("sidebar_logout_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = strings.logoutButton)
+                            Spacer(Modifier.width(8.dp))
+                            Text(strings.logoutButton, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
 
@@ -315,7 +380,6 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                 }
 
                                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                                    // Top Liquid Glass Floating Capsule Bar
                                     LiquidGlassCard(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -329,7 +393,10 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
                                                 if (!showPermanentSidebar) {
                                                     IconButton(
                                                         onClick = { scope.launch { drawerState.open() } },
@@ -344,12 +411,19 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                                     Spacer(Modifier.width(10.dp))
                                                 }
                                                 Column {
-                                                    Text(currentTitle, style = MaterialTheme.typography.titleLarge, color = palette.textPrimary)
                                                     Text(
-                                                        "${activeUser?.fullName ?: ""} • ${ExportPrintUtils.formatDateTime(nowMs)}",
+                                                        currentTitle,
+                                                        style = MaterialTheme.typography.titleLarge,
+                                                        color = palette.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        "${loggedInUser.fullName} (${SecurityUtils.roleLabel(loggedInUser.role, strings.isArabic)}) • ${ExportPrintUtils.formatDateTime(nowMs)}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = palette.textSecondary,
-                                                        maxLines = 1
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
@@ -407,21 +481,59 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                                                     },
                                                                     onClick = {
                                                                         showNotifications = false
-                                                                        viewModel.navigate(if (note.id == "no_shift") AppDestination.CASH_REGISTER else AppDestination.INVENTORY)
+                                                                        val target = if (note.id == "no_shift") AppDestination.CASH_REGISTER else AppDestination.INVENTORY
+                                                                        if (viewModel.isDestinationAllowed(loggedInUser, target)) {
+                                                                            viewModel.navigate(target)
+                                                                        }
                                                                     }
                                                                 )
                                                             }
                                                         }
                                                     }
                                                 }
+                                                Box {
+                                                    IconButton(
+                                                        onClick = { showProfileMenu = !showProfileMenu },
+                                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("top_profile_menu_button")
+                                                    ) {
+                                                        Icon(Icons.Default.AccountCircle, contentDescription = loggedInUser.fullName)
+                                                    }
+                                                    DropdownMenu(
+                                                        expanded = showProfileMenu,
+                                                        onDismissRequest = { showProfileMenu = false }
+                                                    ) {
+                                                        DropdownMenuItem(
+                                                            text = {
+                                                                Column {
+                                                                    Text(loggedInUser.fullName, fontWeight = FontWeight.Bold)
+                                                                    Text(
+                                                                        "@${loggedInUser.username} • ${SecurityUtils.roleLabel(loggedInUser.role, strings.isArabic)}",
+                                                                        style = MaterialTheme.typography.bodySmall,
+                                                                        color = palette.textSecondary
+                                                                    )
+                                                                }
+                                                            },
+                                                            onClick = { showProfileMenu = false }
+                                                        )
+                                                        HorizontalDivider()
+                                                        DropdownMenuItem(
+                                                            text = { Text(strings.logoutButton, color = StatusCrimson, fontWeight = FontWeight.Bold) },
+                                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = StatusCrimson) },
+                                                            onClick = {
+                                                                showProfileMenu = false
+                                                                showLogoutConfirm = true
+                                                            },
+                                                            modifier = Modifier.testTag("profile_logout_menu_item")
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
 
-                                    // Main Content Area with Apple-style fluid spring transition
                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                         AnimatedContent(
-                                            targetState = currentDest,
+                                            targetState = safeDest,
                                             transitionSpec = {
                                                 (fadeIn(tween(240)) +
                                                     scaleIn(
@@ -436,21 +548,31 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                                             },
                                             label = "pageSwitch"
                                         ) { dest ->
-                                            when (dest) {
-                                                AppDestination.DASHBOARD -> DashboardScreen(viewModel, strings)
-                                                AppDestination.POS -> PosScreen(viewModel, strings)
-                                                AppDestination.PRODUCTS -> ProductsScreen(viewModel, strings)
-                                                AppDestination.INVENTORY -> InventoryScreen(viewModel, strings)
-                                                AppDestination.CATEGORIES -> CategoriesScreen(viewModel, strings)
-                                                AppDestination.PURCHASES -> PurchasesScreen(viewModel, strings)
-                                                AppDestination.SUPPLIERS -> SuppliersScreen(viewModel, strings)
-                                                AppDestination.CUSTOMERS -> CustomersScreen(viewModel, strings)
-                                                AppDestination.RETURNS -> ReturnsScreen(viewModel, strings)
-                                                AppDestination.EXPENSES -> ExpensesScreen(viewModel, strings)
-                                                AppDestination.CASH_REGISTER -> CashRegisterScreen(viewModel, strings)
-                                                AppDestination.REPORTS -> ReportsScreen(viewModel, strings)
-                                                AppDestination.USERS -> UsersScreen(viewModel, strings)
-                                                AppDestination.SETTINGS -> SettingsScreen(viewModel, strings)
+                                            if (!viewModel.isDestinationAllowed(loggedInUser, dest)) {
+                                                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                                    EmptyGlassState(
+                                                        icon = Icons.Default.Badge,
+                                                        title = "غير مصرح بالوصول / Access Denied",
+                                                        subtitle = "لا يملك حسابك الصلاحية المطلوبة لعرض هذه الواجهة"
+                                                    )
+                                                }
+                                            } else {
+                                                when (dest) {
+                                                    AppDestination.DASHBOARD -> DashboardScreen(viewModel, strings)
+                                                    AppDestination.POS -> PosScreen(viewModel, strings)
+                                                    AppDestination.PRODUCTS -> ProductsScreen(viewModel, strings)
+                                                    AppDestination.INVENTORY -> InventoryScreen(viewModel, strings)
+                                                    AppDestination.CATEGORIES -> CategoriesScreen(viewModel, strings)
+                                                    AppDestination.PURCHASES -> PurchasesScreen(viewModel, strings)
+                                                    AppDestination.SUPPLIERS -> SuppliersScreen(viewModel, strings)
+                                                    AppDestination.CUSTOMERS -> CustomersScreen(viewModel, strings)
+                                                    AppDestination.RETURNS -> ReturnsScreen(viewModel, strings)
+                                                    AppDestination.EXPENSES -> ExpensesScreen(viewModel, strings)
+                                                    AppDestination.CASH_REGISTER -> CashRegisterScreen(viewModel, strings)
+                                                    AppDestination.REPORTS -> ReportsScreen(viewModel, strings)
+                                                    AppDestination.USERS -> UsersScreen(viewModel, strings)
+                                                    AppDestination.SETTINGS -> SettingsScreen(viewModel, strings)
+                                                }
                                             }
                                         }
 
@@ -485,6 +607,47 @@ fun AshriBoutiqueApp(viewModel: AshriViewModel) {
                         appScaffold()
                     }
                 }
+            }
+
+            if (showLogoutConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showLogoutConfirm = false },
+                    title = { Text(strings.logoutConfirmTitle) },
+                    text = { Text(strings.logoutConfirmMessage) },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                showLogoutConfirm = false
+                                viewModel.logout()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = StatusCrimson),
+                            modifier = Modifier.testTag("confirm_logout_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.logoutButton)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showLogoutConfirm = false }) {
+                            Text(strings.cancel)
+                        }
+                    }
+                )
+            }
+
+            if (completedInvoice != null) {
+                val (invoice, items) = completedInvoice!!
+                InvoiceReceiptDialog(
+                    invoice = invoice,
+                    items = items,
+                    settings = settings,
+                    strings = strings,
+                    isPrinting = isPrinting,
+                    onSetPrinting = { viewModel.setPrintingBusy(it) },
+                    onNotify = { msg, isErr -> viewModel.showToast(msg, isErr) },
+                    onDismiss = { viewModel.dismissCompletedInvoice() }
+                )
             }
         }
     }

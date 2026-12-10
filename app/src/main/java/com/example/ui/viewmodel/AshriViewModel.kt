@@ -27,11 +27,14 @@ import com.example.data.entity.SupplierEntity
 import com.example.data.entity.UserEntity
 import com.example.data.entity.UserRole
 import com.example.data.repository.AshriRepository
+import com.example.data.repository.AuthResult
 import com.example.data.repository.CartLineRequest
 import com.example.data.repository.CheckoutRequest
 import com.example.data.repository.PurchaseLineRequest
 import com.example.data.repository.ReturnLineRequest
+import com.example.data.repository.SecurityUtils
 import com.example.data.repository.SecurityUtils.hasPermission
+import com.example.data.repository.UserSaveRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -82,49 +85,129 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AshriDatabase.getInstance(application)
     val repository = AshriRepository(db)
 
-    val categories: StateFlow<List<CategoryEntity>> = repository.categories
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val products: StateFlow<List<ProductEntity>> = repository.products
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val stockMovements: StateFlow<List<StockMovementEntity>> = repository.stockMovements
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val suppliers: StateFlow<List<SupplierEntity>> = repository.suppliers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val customers: StateFlow<List<CustomerEntity>> = repository.customers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val saleInvoices: StateFlow<List<SaleInvoiceEntity>> = repository.saleInvoices
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val saleItems: StateFlow<List<SaleItemEntity>> = repository.saleItems
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val purchaseInvoices: StateFlow<List<PurchaseInvoiceEntity>> = repository.purchaseInvoices
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val purchaseItems: StateFlow<List<PurchaseItemEntity>> = repository.purchaseItems
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val returnRecords: StateFlow<List<ReturnRecordEntity>> = repository.returnRecords
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val expenses: StateFlow<List<ExpenseEntity>> = repository.expenses
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val cashShifts: StateFlow<List<CashShiftEntity>> = repository.cashShifts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val openShift: StateFlow<CashShiftEntity?> = repository.openShift
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
-    val cashMovements: StateFlow<List<CashMovementEntity>> = repository.cashMovements
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val users: StateFlow<List<UserEntity>> = repository.users
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val activityLogs: StateFlow<List<ActivityLogEntity>> = repository.activityLogs
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _activeUser = MutableStateFlow<UserEntity?>(null)
+    val activeUser: StateFlow<UserEntity?> = _activeUser.asStateFlow()
+
+    private val _isAuthReady = MutableStateFlow(false)
+    val isAuthReady: StateFlow<Boolean> = _isAuthReady.asStateFlow()
+
+    private val _isAuthenticating = MutableStateFlow(false)
+    val isAuthenticating: StateFlow<Boolean> = _isAuthenticating.asStateFlow()
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError.asStateFlow()
+
+    private val _isPrinting = MutableStateFlow(false)
+    val isPrinting: StateFlow<Boolean> = _isPrinting.asStateFlow()
+
     val settings: StateFlow<StoreSettingsEntity> = repository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), StoreSettingsEntity())
+
+    // Permission-scoped StateFlows: unauthorized or unauthenticated callers never receive unredacted financial rows.
+    val categories: StateFlow<List<CategoryEntity>> = combine(repository.categories, _activeUser) { list, u ->
+        if (u == null || !u.isActive) emptyList() else list
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val products: StateFlow<List<ProductEntity>> = combine(repository.products, _activeUser) { list, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
+        val canReadCatalog = u.hasPermission(AppPermission.VIEW_INVENTORY) ||
+            u.hasPermission(AppPermission.ADD_PRODUCT) ||
+            u.hasPermission(AppPermission.EDIT_PRODUCT) ||
+            u.hasPermission(AppPermission.CREATE_INVOICE) ||
+            u.hasPermission(AppPermission.VIEW_SALES)
+        if (!canReadCatalog) return@combine emptyList()
+        val canSeeFinancials = u.hasPermission(AppPermission.VIEW_FINANCIALS) || u.hasPermission(AppPermission.VIEW_PROFIT_LOSS)
+        if (canSeeFinancials) list else list.map { it.copy(purchasePrice = 0.0) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val stockMovements: StateFlow<List<StockMovementEntity>> = combine(repository.stockMovements, _activeUser) { list, u ->
+        if (u != null && u.isActive && (u.hasPermission(AppPermission.VIEW_INVENTORY) || u.hasPermission(AppPermission.EDIT_PRODUCT))) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val suppliers: StateFlow<List<SupplierEntity>> = combine(repository.suppliers, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val customers: StateFlow<List<CustomerEntity>> = combine(repository.customers, _activeUser) { list, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
+        val canSeeCustomers = u.hasPermission(AppPermission.VIEW_SALES) || u.hasPermission(AppPermission.CREATE_INVOICE) || u.hasPermission(AppPermission.VIEW_FINANCIALS)
+        if (!canSeeCustomers) return@combine emptyList()
+        val canSeeFinancials = u.hasPermission(AppPermission.VIEW_FINANCIALS) || u.hasPermission(AppPermission.VIEW_REPORTS)
+        if (canSeeFinancials) list else list.map { it.copy(totalPurchases = 0.0, outstandingBalance = 0.0, storeCredit = 0.0) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val saleInvoices: StateFlow<List<SaleInvoiceEntity>> = combine(repository.saleInvoices, _activeUser) { list, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
+        if (u.hasPermission(AppPermission.VIEW_SALES) || u.hasPermission(AppPermission.CREATE_INVOICE) || u.hasPermission(AppPermission.VIEW_REPORTS) || u.hasPermission(AppPermission.VIEW_FINANCIALS)) {
+            list
+        } else {
+            emptyList()
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val saleItems: StateFlow<List<SaleItemEntity>> = combine(repository.saleItems, _activeUser) { list, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
+        val canSeeSales = u.hasPermission(AppPermission.VIEW_SALES) || u.hasPermission(AppPermission.CREATE_INVOICE) || u.hasPermission(AppPermission.VIEW_REPORTS) || u.hasPermission(AppPermission.VIEW_FINANCIALS)
+        if (!canSeeSales) return@combine emptyList()
+        val canSeeCost = u.hasPermission(AppPermission.VIEW_PROFIT_LOSS) || u.hasPermission(AppPermission.VIEW_FINANCIALS)
+        if (canSeeCost) list else list.map { it.copy(historicalCost = 0.0) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseInvoices: StateFlow<List<PurchaseInvoiceEntity>> = combine(repository.purchaseInvoices, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val purchaseItems: StateFlow<List<PurchaseItemEntity>> = combine(repository.purchaseItems, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val returnRecords: StateFlow<List<ReturnRecordEntity>> = combine(repository.returnRecords, _activeUser) { list, u ->
+        if (u != null && u.isActive && (u.hasPermission(AppPermission.CANCEL_INVOICE) || u.hasPermission(AppPermission.VIEW_SALES) || u.hasPermission(AppPermission.VIEW_REPORTS))) {
+            list
+        } else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val expenses: StateFlow<List<ExpenseEntity>> = combine(repository.expenses, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cashShifts: StateFlow<List<CashShiftEntity>> = combine(repository.cashShifts, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val openShift: StateFlow<CashShiftEntity?> = combine(repository.openShift, _activeUser) { shift, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) shift else null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val cashMovements: StateFlow<List<CashMovementEntity>> = combine(repository.cashMovements, _activeUser) { list, u ->
+        if (u != null && u.isActive && u.hasPermission(AppPermission.VIEW_FINANCIALS)) list else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val users: StateFlow<List<UserEntity>> = combine(repository.users, _activeUser) { list, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
+        if (!u.hasPermission(AppPermission.USER_MANAGEMENT) && !u.hasPermission(AppPermission.EMPLOYEE_MANAGEMENT)) {
+            return@combine emptyList()
+        }
+        val canSeeSalaries = u.role == UserRole.ADMIN || u.hasPermission(AppPermission.VIEW_FINANCIALS)
+        list.map { item ->
+            item.copy(
+                passwordHash = "",
+                salary = if (canSeeSalaries) item.salary else 0.0
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activityLogs: StateFlow<List<ActivityLogEntity>> = combine(repository.activityLogs, _activeUser) { list, u ->
+        if (u != null && u.isActive && (u.hasPermission(AppPermission.USER_MANAGEMENT) || u.hasPermission(AppPermission.VIEW_FINANCIALS))) {
+            list
+        } else emptyList()
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _currentDestination = MutableStateFlow(AppDestination.DASHBOARD)
     val currentDestination: StateFlow<AppDestination> = _currentDestination.asStateFlow()
 
     private val _globalSearchQuery = MutableStateFlow("")
     val globalSearchQuery: StateFlow<String> = _globalSearchQuery.asStateFlow()
-
-    private val _activeUser = MutableStateFlow<UserEntity?>(null)
-    val activeUser: StateFlow<UserEntity?> = _activeUser.asStateFlow()
 
     private val _cart = MutableStateFlow<List<CartItemUi>>(emptyList())
     val cart: StateFlow<List<CartItemUi>> = _cart.asStateFlow()
@@ -138,21 +221,24 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     private val _toast = MutableStateFlow<ToastMessage?>(null)
     val toast: StateFlow<ToastMessage?> = _toast.asStateFlow()
 
-    val notifications: StateFlow<List<NotificationItem>> = combine(products, openShift) { prodList, shift ->
+    val notifications: StateFlow<List<NotificationItem>> = combine(products, openShift, _activeUser) { prodList, shift, u ->
+        if (u == null || !u.isActive) return@combine emptyList()
         val alerts = mutableListOf<NotificationItem>()
-        val now = System.currentTimeMillis()
-        val thirtyDays = 30L * 86_400_000L
-        prodList.filter { !it.isArchived }.forEach { p ->
-            when {
-                p.quantity <= 0 -> alerts += NotificationItem("oos_${p.id}", p.name, "نفد من المخزون (0)", isWarning = true)
-                p.quantity <= p.minStock -> alerts += NotificationItem("low_${p.id}", p.name, "مخزون منخفض (${p.quantity}/${p.minStock})", isWarning = true)
-            }
-            val exp = p.expirationDate
-            if (exp != null && exp - now <= thirtyDays) {
-                alerts += NotificationItem("exp_${p.id}", p.name, "قارب على الانتهاء", isWarning = true)
+        if (u.hasPermission(AppPermission.VIEW_INVENTORY)) {
+            val now = System.currentTimeMillis()
+            val thirtyDays = 30L * 86_400_000L
+            prodList.filter { !it.isArchived }.forEach { p ->
+                when {
+                    p.quantity <= 0 -> alerts += NotificationItem("oos_${p.id}", p.name, "نفد من المخزون (0)", isWarning = true)
+                    p.quantity <= p.minStock -> alerts += NotificationItem("low_${p.id}", p.name, "مخزون منخفض (${p.quantity}/${p.minStock})", isWarning = true)
+                }
+                val exp = p.expirationDate
+                if (exp != null && exp - now <= thirtyDays) {
+                    alerts += NotificationItem("exp_${p.id}", p.name, "قارب على الانتهاء", isWarning = true)
+                }
             }
         }
-        if (shift == null) {
+        if (u.hasPermission(AppPermission.VIEW_FINANCIALS) && shift == null) {
             alerts += NotificationItem("no_shift", "الخزينة", "لا توجد وردية مفتوحة حالياً", isWarning = false)
         }
         alerts
@@ -161,17 +247,117 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             repository.initializeDatabaseIfEmpty()
-            users.collect { list ->
-                if (_activeUser.value == null && list.isNotEmpty()) {
-                    _activeUser.value = list.first()
-                } else if (_activeUser.value != null) {
-                    _activeUser.value = list.firstOrNull { it.id == _activeUser.value?.id } ?: list.firstOrNull()
+            _isAuthReady.value = true
+            // Observe live user changes to enforce immediate session revocation or permission updates
+            repository.users.collect { list ->
+                val current = _activeUser.value ?: return@collect
+                val updated = list.firstOrNull { it.id == current.id }
+                if (updated == null || !updated.isActive || updated.tokenVersion != current.tokenVersion) {
+                    clearSessionMemory()
+                    showToast("انتهت صلاحية الجلسة أو تم تعديل حالة الحساب", isError = true)
+                } else {
+                    _activeUser.value = updated
+                    if (!isDestinationAllowed(updated, _currentDestination.value)) {
+                        _currentDestination.value = firstPermittedDestinationFor(updated)
+                    }
                 }
             }
         }
     }
 
+    private fun clearSessionMemory() {
+        _activeUser.value = null
+        _cart.value = emptyList()
+        _completedInvoiceDialog.value = null
+        _unknownBarcodePrompt.value = null
+        _globalSearchQuery.value = ""
+        _currentDestination.value = AppDestination.DASHBOARD
+    }
+
+    fun isDestinationAllowed(user: UserEntity?, dest: AppDestination): Boolean {
+        if (user == null || !user.isActive) return false
+        return when (dest) {
+            AppDestination.DASHBOARD -> user.hasPermission(AppPermission.VIEW_DASHBOARD)
+            AppDestination.POS -> user.hasPermission(AppPermission.CREATE_INVOICE) || user.hasPermission(AppPermission.VIEW_SALES)
+            AppDestination.PRODUCTS -> user.hasPermission(AppPermission.VIEW_INVENTORY) || user.hasPermission(AppPermission.ADD_PRODUCT) || user.hasPermission(AppPermission.EDIT_PRODUCT)
+            AppDestination.INVENTORY -> user.hasPermission(AppPermission.VIEW_INVENTORY) || user.hasPermission(AppPermission.EDIT_PRODUCT)
+            AppDestination.CATEGORIES -> user.hasPermission(AppPermission.VIEW_INVENTORY) || user.hasPermission(AppPermission.ADD_PRODUCT) || user.hasPermission(AppPermission.EDIT_PRODUCT)
+            AppDestination.PURCHASES -> user.hasPermission(AppPermission.VIEW_FINANCIALS)
+            AppDestination.SUPPLIERS -> user.hasPermission(AppPermission.VIEW_FINANCIALS)
+            AppDestination.CUSTOMERS -> user.hasPermission(AppPermission.VIEW_SALES) || user.hasPermission(AppPermission.CREATE_INVOICE) || user.hasPermission(AppPermission.VIEW_FINANCIALS)
+            AppDestination.RETURNS -> user.hasPermission(AppPermission.CANCEL_INVOICE) || user.hasPermission(AppPermission.VIEW_SALES)
+            AppDestination.EXPENSES -> user.hasPermission(AppPermission.VIEW_FINANCIALS)
+            AppDestination.CASH_REGISTER -> user.hasPermission(AppPermission.VIEW_FINANCIALS)
+            AppDestination.REPORTS -> user.hasPermission(AppPermission.VIEW_REPORTS)
+            AppDestination.USERS -> user.hasPermission(AppPermission.USER_MANAGEMENT) || user.hasPermission(AppPermission.EMPLOYEE_MANAGEMENT)
+            AppDestination.SETTINGS -> user.hasPermission(AppPermission.SETTINGS) || user.hasPermission(AppPermission.BACKUP_MANAGEMENT) || user.hasPermission(AppPermission.DATA_WIPE)
+        }
+    }
+
+    fun firstPermittedDestinationFor(user: UserEntity?): AppDestination {
+        if (user == null) return AppDestination.DASHBOARD
+        return AppDestination.entries.firstOrNull { isDestinationAllowed(user, it) } ?: AppDestination.POS
+    }
+
+    fun login(username: String, password: String) {
+        if (_isAuthenticating.value) return
+        val cleanUser = username.trim()
+        if (cleanUser.isEmpty() || password.isEmpty()) {
+            _authError.value = if (settings.value.language == "ar") "أدخل اسم المستخدم وكلمة المرور" else "Enter username and password"
+            return
+        }
+        viewModelScope.launch {
+            _isAuthenticating.value = true
+            _authError.value = null
+            when (val res = repository.authenticateUserDetailed(cleanUser, password)) {
+                is AuthResult.Success -> {
+                    clearSessionMemory()
+                    _activeUser.value = res.user
+                    _currentDestination.value = firstPermittedDestinationFor(res.user)
+                    _authError.value = null
+                    showToast("مرحباً ${res.user.fullName}")
+                }
+                AuthResult.InvalidCredentials -> {
+                    _authError.value = if (settings.value.language == "ar") {
+                        "اسم المستخدم أو كلمة المرور غير صحيحة"
+                    } else {
+                        "Invalid username or password"
+                    }
+                }
+                AuthResult.AccountDisabled -> {
+                    _authError.value = if (settings.value.language == "ar") {
+                        "تم تعطيل هذا الحساب. يرجى التواصل مع مدير النظام."
+                    } else {
+                        "This account is disabled. Please contact the administrator."
+                    }
+                }
+            }
+            _isAuthenticating.value = false
+        }
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun logout() {
+        val current = _activeUser.value
+        viewModelScope.launch {
+            if (current != null) {
+                repository.recordLogout(current)
+            }
+            clearSessionMemory()
+            _authError.value = null
+            showToast(if (settings.value.language == "ar") "تم تسجيل الخروج بأمان" else "Signed out safely")
+        }
+    }
+
     fun navigate(destination: AppDestination) {
+        val u = _activeUser.value ?: return
+        if (!isDestinationAllowed(u, destination)) {
+            showToast("ليس لديك صلاحية للوصول إلى هذه الشاشة", isError = true)
+            return
+        }
         _currentDestination.value = destination
     }
 
@@ -180,7 +366,11 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun hasPermission(permission: AppPermission): Boolean {
-        return _activeUser.value?.hasPermission(permission) ?: true
+        return _activeUser.value?.hasPermission(permission) ?: false
+    }
+
+    fun setPrintingBusy(busy: Boolean) {
+        _isPrinting.value = busy
     }
 
     fun showToast(message: String, isError: Boolean = false) {
@@ -195,7 +385,7 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
         val current = settings.value
         val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.updateSettings(current.copy(isDarkMode = !current.isDarkMode), actor)
+            repository.updateAppearancePreferences(isDarkMode = !current.isDarkMode, language = current.language, actor = actor)
         }
     }
 
@@ -204,12 +394,13 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
         val actor = _activeUser.value ?: return
         val nextLang = if (current.language == "ar") "en" else "ar"
         viewModelScope.launch {
-            repository.updateSettings(current.copy(language = nextLang), actor)
+            repository.updateAppearancePreferences(isDarkMode = current.isDarkMode, language = nextLang, actor = actor)
         }
     }
 
     // Barcode & POS Cart
     fun handleBarcodeScan(rawCode: String) {
+        if (!hasPermission(AppPermission.CREATE_INVOICE)) return
         val code = rawCode.trim().replace("\r", "").replace("\n", "")
         if (code.isBlank()) return
         viewModelScope.launch {
@@ -229,6 +420,7 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addToCart(product: ProductEntity) {
+        if (!hasPermission(AppPermission.CREATE_INVOICE)) return
         val allowNegative = settings.value.allowNegativeStock
         val current = _cart.value.toMutableList()
         val idx = current.indexOfFirst { it.product.id == product.id }
@@ -268,6 +460,7 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateCartLineDiscount(productId: Long, discount: Double) {
+        if (!hasPermission(AppPermission.EDIT_INVOICE)) return
         _cart.value = _cart.value.map {
             if (it.product.id == productId) it.copy(lineDiscount = discount.coerceAtLeast(0.0)) else it
         }
@@ -308,7 +501,8 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
             )
             res.onSuccess { inv ->
                 _cart.value = emptyList()
-                val savedItems = saleItems.value.filter { it.invoiceId == inv.id }
+                // Fetch directly from DAO so the receipt NEVER renders 0 items due to Flow latency.
+                val savedItems = repository.getSaleItemsByInvoiceId(inv.id)
                 _completedInvoiceDialog.value = inv to savedItems
                 showToast("تم إصدار الفاتورة ${inv.invoiceNumber}")
             }.onFailure { err ->
@@ -322,8 +516,10 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openInvoicePreview(invoice: SaleInvoiceEntity) {
-        val items = saleItems.value.filter { it.invoiceId == invoice.id }
-        _completedInvoiceDialog.value = invoice to items
+        viewModelScope.launch {
+            val items = repository.getSaleItemsByInvoiceId(invoice.id)
+            _completedInvoiceDialog.value = invoice to items
+        }
     }
 
     // CRUD & Ops Actions
@@ -343,7 +539,8 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
         val actor = _activeUser.value ?: return
         viewModelScope.launch {
             repository.toggleArchiveProduct(product, actor)
-            showToast(if (product.isArchived) "تمت الاستعادة" else "تمت الأرشفة")
+                .onSuccess { showToast(if (product.isArchived) "تمت الاستعادة" else "تمت الأرشفة") }
+                .onFailure { showToast(it.message ?: "غير مصرح", isError = true) }
         }
     }
 
@@ -360,8 +557,9 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveCategory(category: CategoryEntity, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.saveCategory(category)
+            repository.saveCategory(category, actor)
                 .onSuccess {
                     showToast("تم حفظ الفئة")
                     onSuccess()
@@ -371,12 +569,17 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleArchiveCategory(category: CategoryEntity) {
-        viewModelScope.launch { repository.toggleArchiveCategory(category) }
+        val actor = _activeUser.value ?: return
+        viewModelScope.launch {
+            repository.toggleArchiveCategory(category, actor)
+                .onFailure { showToast(it.message ?: "غير مصرح", isError = true) }
+        }
     }
 
     fun saveSupplier(supplier: SupplierEntity, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.saveSupplier(supplier)
+            repository.saveSupplier(supplier, actor)
                 .onSuccess { showToast("تم حفظ المورد"); onSuccess() }
                 .onFailure { showToast(it.message ?: "خطأ", isError = true) }
         }
@@ -399,8 +602,9 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveCustomer(customer: CustomerEntity, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.saveCustomer(customer)
+            repository.saveCustomer(customer, actor)
                 .onSuccess { showToast("تم حفظ العميل"); onSuccess() }
                 .onFailure { showToast(it.message ?: "خطأ", isError = true) }
         }
@@ -477,34 +681,33 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun switchUser(username: String, password: String, onResult: (Boolean) -> Unit) {
-        viewModelScope.launch {
-            val found = repository.authenticateUser(username, password)
-            if (found != null) {
-                _activeUser.value = found
-                showToast("مرحباً ${found.fullName}")
-                onResult(true)
-            } else {
-                showToast("بيانات الدخول غير صحيحة", isError = true)
-                onResult(false)
-            }
-        }
-    }
-
     fun saveUser(
-        id: Long,
-        username: String,
-        fullName: String,
-        plainPassword: String?,
-        role: UserRole,
-        permissionsCsv: String,
-        isActive: Boolean,
+        request: UserSaveRequest,
         onSuccess: () -> Unit = {}
     ) {
         val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.saveUser(id, username, fullName, plainPassword, role, permissionsCsv, isActive, actor)
-                .onSuccess { showToast("تم حفظ المستخدم"); onSuccess() }
+            repository.saveUser(request, actor)
+                .onSuccess { showToast("تم حفظ بيانات المستخدم والموظف"); onSuccess() }
+                .onFailure { showToast(it.message ?: "تعذر حفظ المستخدم", isError = true) }
+        }
+    }
+
+    fun toggleUserActiveStatus(targetUserId: Long, isActive: Boolean) {
+        val actor = _activeUser.value ?: return
+        viewModelScope.launch {
+            repository.toggleUserActiveStatus(targetUserId, isActive, actor)
+                .onSuccess { showToast(if (isActive) "تم تفعيل الحساب" else "تم تعطيل الحساب") }
+                .onFailure { showToast(it.message ?: "غير مسموح", isError = true) }
+        }
+    }
+
+    fun saveRolePermissionTemplates(templates: Map<UserRole, Set<AppPermission>>, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
+        val json = SecurityUtils.serializeRolePermissionsTemplates(templates)
+        viewModelScope.launch {
+            repository.saveRolePermissionTemplates(json, actor)
+                .onSuccess { showToast("تم حفظ صلاحيات الأدوار"); onSuccess() }
                 .onFailure { showToast(it.message ?: "خطأ", isError = true) }
         }
     }
@@ -513,21 +716,32 @@ class AshriViewModel(application: Application) : AndroidViewModel(application) {
         val actor = _activeUser.value ?: return
         viewModelScope.launch {
             repository.updateSettings(newSettings, actor)
-            showToast("تم حفظ الإعدادات")
+                .onSuccess { showToast("تم حفظ الإعدادات") }
+                .onFailure { showToast(it.message ?: "غير مصرح", isError = true) }
         }
     }
 
-    fun resetDemoData() {
+    fun resetDemoData(adminPassword: String, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.resetDemoData()
-            showToast("تمت إعادة ضبط البيانات التجريبية")
+            repository.resetDemoData(actor, adminPassword)
+                .onSuccess {
+                    showToast("تمت إعادة ضبط البيانات التجريبية")
+                    onSuccess()
+                }
+                .onFailure { showToast(it.message ?: "تعذر إعادة الضبط", isError = true) }
         }
     }
 
-    fun clearDemoAndStartFresh() {
+    fun clearDemoAndStartFresh(adminPassword: String, onSuccess: () -> Unit = {}) {
+        val actor = _activeUser.value ?: return
         viewModelScope.launch {
-            repository.clearAllDemoAndStartFresh()
-            showToast("تم مسح البيانات التجريبية والبدء بقاعدة بيانات نظيفة")
+            repository.clearAllDemoAndStartFresh(actor, adminPassword)
+                .onSuccess {
+                    showToast("تم مسح البيانات التجريبية والبدء بقاعدة بيانات نظيفة")
+                    onSuccess()
+                }
+                .onFailure { showToast(it.message ?: "تعذر مسح البيانات", isError = true) }
         }
     }
 }

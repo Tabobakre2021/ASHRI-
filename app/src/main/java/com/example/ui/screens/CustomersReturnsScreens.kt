@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.entity.AppPermission
 import com.example.data.entity.CustomerEntity
 import com.example.data.entity.RefundMethod
 import com.example.data.entity.SaleInvoiceEntity
@@ -79,6 +80,9 @@ fun CustomersScreen(
     val returns by viewModel.returnRecords.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val palette = LocalAshriGlass.current
+
+    val canSeeFinancials = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS) || viewModel.hasPermission(AppPermission.VIEW_REPORTS)
+    val canSettleDebt = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS)
 
     var query by remember { mutableStateOf("") }
     var editingCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
@@ -119,19 +123,23 @@ fun CustomersScreen(
                                 Text(cust.name, style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                                 Text("${cust.phone} • ${cust.address}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                                 Spacer(Modifier.height(4.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    GlassBadge("المشتريات: ${ExportPrintUtils.formatCurrency(cust.totalPurchases, settings.currencyCode)}", AshriChampagneGold)
-                                    if (cust.storeCredit > 0) GlassBadge("رصيد متجر: ${ExportPrintUtils.formatCurrency(cust.storeCredit, settings.currencyCode)}", StatusEmerald)
+                                if (canSeeFinancials) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        GlassBadge("المشتريات: ${ExportPrintUtils.formatCurrency(cust.totalPurchases, settings.currencyCode)}", AshriChampagneGold)
+                                        if (cust.storeCredit > 0) GlassBadge("رصيد متجر: ${ExportPrintUtils.formatCurrency(cust.storeCredit, settings.currencyCode)}", StatusEmerald)
+                                    }
                                 }
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                if (cust.outstandingBalance > 0) {
+                                if (canSeeFinancials && cust.outstandingBalance > 0) {
                                     GlassBadge("متبقي: ${ExportPrintUtils.formatCurrency(cust.outstandingBalance, settings.currencyCode)}", StatusCrimson)
                                     Spacer(Modifier.height(4.dp))
-                                    OutlinedButton(onClick = { settleCustomer = cust }) {
-                                        Icon(Icons.Default.Payments, contentDescription = null)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("تحصيل")
+                                    if (canSettleDebt) {
+                                        OutlinedButton(onClick = { settleCustomer = cust }) {
+                                            Icon(Icons.Default.Payments, contentDescription = null)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("تحصيل")
+                                        }
                                     }
                                 }
                                 IconButton(onClick = { editingCustomer = cust }) {
@@ -243,6 +251,8 @@ fun ReturnsScreen(
     val palette = LocalAshriGlass.current
     val context = LocalContext.current
 
+    val canCancelOrReturn = viewModel.hasPermission(AppPermission.CANCEL_INVOICE)
+
     var invoiceSearch by remember { mutableStateOf("") }
     var selectedInvoice by remember { mutableStateOf<SaleInvoiceEntity?>(null) }
 
@@ -266,7 +276,7 @@ fun ReturnsScreen(
         Text("الفواتير المتاحة للإرجاع / الاستبدال", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
         LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(matchingInvoices.take(15), key = { it.id }) { inv ->
-                LiquidGlassCard(onClick = { selectedInvoice = inv }, contentPadding = PaddingValues(12.dp)) {
+                LiquidGlassCard(onClick = { if (canCancelOrReturn) selectedInvoice = inv }, contentPadding = PaddingValues(12.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("${inv.invoiceNumber} • ${inv.customerName}", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
@@ -274,8 +284,10 @@ fun ReturnsScreen(
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(ExportPrintUtils.formatCurrency(inv.totalAmount, settings.currencyCode), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            OutlinedButton(onClick = { selectedInvoice = inv }) {
-                                Text("إرجاع")
+                            if (canCancelOrReturn) {
+                                OutlinedButton(onClick = { selectedInvoice = inv }) {
+                                    Text("إرجاع")
+                                }
                             }
                         }
                     }
@@ -298,8 +310,11 @@ fun ReturnsScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(ExportPrintUtils.formatCurrency(ret.totalRefund, settings.currencyCode), fontWeight = FontWeight.Bold, color = StatusCrimson)
                                 IconButton(onClick = {
-                                    val html = ExportPrintUtils.buildReturnReceiptHtml(ret, settings)
-                                    ExportPrintUtils.printHtmlDocument(context, ret.returnNumber, html)
+                                    val logoUri = ExportPrintUtils.loadOfficialLogoDataUri(context)
+                                    val html = ExportPrintUtils.buildReturnReceiptHtml(ret, settings, logoUri)
+                                    ExportPrintUtils.printHtmlDocument(context, ret.returnNumber, html, settings.printerFormat) { res ->
+                                        viewModel.showToast(res.message, !res.ok)
+                                    }
                                 }) {
                                     Icon(Icons.Default.Print, contentDescription = strings.print)
                                 }

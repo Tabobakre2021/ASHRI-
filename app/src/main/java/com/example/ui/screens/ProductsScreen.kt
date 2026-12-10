@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.entity.AppPermission
 import com.example.data.entity.CategoryEntity
 import com.example.data.entity.ProductEntity
 import com.example.data.repository.BackupManager
@@ -91,6 +92,11 @@ fun ProductsScreen(
     val palette = LocalAshriGlass.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val canSeeFinancials = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS) || viewModel.hasPermission(AppPermission.VIEW_PROFIT_LOSS)
+    val canAddProduct = viewModel.hasPermission(AppPermission.ADD_PRODUCT)
+    val canEditProduct = viewModel.hasPermission(AppPermission.EDIT_PRODUCT)
+    val canExport = viewModel.hasPermission(AppPermission.VIEW_REPORTS) || viewModel.hasPermission(AppPermission.VIEW_FINANCIALS)
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedCatId by remember { mutableStateOf<Long?>(null) }
@@ -158,13 +164,15 @@ fun ProductsScreen(
                         singleLine = true,
                         modifier = Modifier.weight(1f).testTag("products_search")
                     )
-                    Button(
-                        onClick = { isCreatingNew = true },
-                        modifier = Modifier.height(52.dp).testTag("products_add_button")
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = strings.addProduct)
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.addProduct)
+                    if (canAddProduct) {
+                        Button(
+                            onClick = { isCreatingNew = true },
+                            modifier = Modifier.height(52.dp).testTag("products_add_button")
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = strings.addProduct)
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.addProduct)
+                        }
                     }
                 }
                 Row(
@@ -172,21 +180,25 @@ fun ProductsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = { exportCsvLauncher.launch("ashri_products.csv") },
-                        modifier = Modifier.testTag("products_export_csv")
-                    ) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.exportCsv)
+                    if (canExport) {
+                        OutlinedButton(
+                            onClick = { exportCsvLauncher.launch("ashri_products.csv") },
+                            modifier = Modifier.testTag("products_export_csv")
+                        ) {
+                            Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.exportCsv)
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) },
-                        modifier = Modifier.testTag("products_import_csv")
-                    ) {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(strings.importCsv)
+                    if (canAddProduct) {
+                        OutlinedButton(
+                            onClick = { importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "*/*")) },
+                            modifier = Modifier.testTag("products_import_csv")
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(strings.importCsv)
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     GlassFilterChip(
@@ -254,11 +266,13 @@ fun ProductsScreen(
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                Text(
-                                    "${strings.cost}: ${ExportPrintUtils.formatCurrency(prod.purchasePrice, settings.currencyCode)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
-                                )
+                                if (canSeeFinancials) {
+                                    Text(
+                                        "${strings.cost}: ${ExportPrintUtils.formatCurrency(prod.purchasePrice, settings.currencyCode)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textSecondary
+                                    )
+                                }
                                 Row {
                                     IconButton(
                                         onClick = { barcodeLabelProduct = prod },
@@ -266,20 +280,22 @@ fun ProductsScreen(
                                     ) {
                                         Icon(Icons.Default.QrCode2, contentDescription = strings.printBarcodeLabel)
                                     }
-                                    IconButton(
-                                        onClick = { editingProduct = prod },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = strings.edit)
-                                    }
-                                    IconButton(
-                                        onClick = { viewModel.toggleArchiveProduct(prod) },
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(
-                                            if (prod.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
-                                            contentDescription = strings.archive
-                                        )
+                                    if (canEditProduct) {
+                                        IconButton(
+                                            onClick = { editingProduct = prod },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = strings.edit)
+                                        }
+                                        IconButton(
+                                            onClick = { viewModel.toggleArchiveProduct(prod) },
+                                            modifier = Modifier.minimumInteractiveComponentSize()
+                                        ) {
+                                            Icon(
+                                                if (prod.isArchived) Icons.Default.Unarchive else Icons.Default.Archive,
+                                                contentDescription = strings.archive
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -306,6 +322,7 @@ fun ProductsScreen(
             existing = target,
             categories = categories.filter { !it.isArchived },
             strings = strings,
+            canSeeFinancials = canSeeFinancials,
             onDismiss = { isCreatingNew = false; editingProduct = null },
             onSave = { updated ->
                 viewModel.saveProduct(updated) {
@@ -339,7 +356,9 @@ fun ProductsScreen(
                           <div style="font-weight:bold;color:#8D1525;margin-top:4px;">${ExportPrintUtils.formatCurrency(prod.sellingPrice, settings.currencyCode)}</div>
                         </div></body></html>
                     """.trimIndent()
-                    ExportPrintUtils.printHtmlDocument(context, "Label-${prod.barcode}", html)
+                    ExportPrintUtils.printHtmlDocument(context, "Label-${prod.barcode}", html) { res ->
+                        viewModel.showToast(res.message, !res.ok)
+                    }
                 }) {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(Modifier.width(6.dp))
@@ -359,6 +378,7 @@ fun ProductEditorDialog(
     existing: ProductEntity,
     categories: List<CategoryEntity>,
     strings: AppStrings,
+    canSeeFinancials: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (ProductEntity) -> Unit
 ) {
@@ -425,14 +445,16 @@ fun ProductEditorDialog(
                 }
                 OutlinedTextField(value = brand, onValueChange = { brand = it }, label = { Text(strings.brand) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = costText,
-                        onValueChange = { costText = it },
-                        label = { Text(strings.purchasePrice) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f).testTag("prod_cost_input")
-                    )
+                    if (canSeeFinancials) {
+                        OutlinedTextField(
+                            value = costText,
+                            onValueChange = { costText = it },
+                            label = { Text(strings.purchasePrice) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("prod_cost_input")
+                        )
+                    }
                     OutlinedTextField(
                         value = priceText,
                         onValueChange = { priceText = it },
@@ -473,7 +495,7 @@ fun ProductEditorDialog(
                             barcode = barcode.trim(),
                             categoryId = categoryId,
                             brand = brand.trim(),
-                            purchasePrice = costText.toDoubleOrNull() ?: 0.0,
+                            purchasePrice = if (canSeeFinancials) (costText.toDoubleOrNull() ?: 0.0) else existing.purchasePrice,
                             sellingPrice = priceText.toDoubleOrNull() ?: 0.0,
                             quantity = qtyText.toIntOrNull() ?: 0,
                             minStock = minStockText.toIntOrNull() ?: 5,

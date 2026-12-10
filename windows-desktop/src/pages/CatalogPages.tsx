@@ -3,6 +3,7 @@ import { Archive, Edit3, PackagePlus, Plus, RefreshCw, Search } from 'lucide-rea
 import { GlassButton, GlassCard, GlassInputClass, GlassModal } from '../components/LiquidGlass';
 import { t, type Lang } from '../i18n/strings';
 import { formatCurrency } from '../storage/accounting';
+import { canAccessFinancials, canViewProfitLoss, hasPermission } from '../storage/rbac';
 import type { AppSnapshot, Category, Product, UserAccount } from '../storage/types';
 
 interface CatalogProps {
@@ -32,7 +33,9 @@ export const ProductsPage: React.FC<
   const [showArchived, setShowArchived] = useState(false);
   const [editing, setEditing] = useState<Partial<Product> | null>(null);
 
-  const canSeeCost = currentUser.permissions.includes('PROFIT_VISIBILITY');
+  const canSeeCost = canAccessFinancials(currentUser) || canViewProfitLoss(currentUser);
+  const canAdd = hasPermission(currentUser, 'ADD_PRODUCT');
+  const canEdit = hasPermission(currentUser, 'EDIT_PRODUCT');
   const currency = snapshot.settings.currencyCode;
 
   const filtered = useMemo(() => {
@@ -87,7 +90,7 @@ export const ProductsPage: React.FC<
         barcode: editing.barcode,
         categoryId: Number(editing.categoryId ?? 1),
         brand: editing.brand ?? '',
-        purchasePrice: Number(editing.purchasePrice ?? 0),
+        purchasePrice: canSeeCost ? Number(editing.purchasePrice ?? 0) : 0,
         sellingPrice: Number(editing.sellingPrice ?? 0),
         quantity: Number(editing.quantity ?? 0),
         minStock: Number(editing.minStock ?? 5),
@@ -134,10 +137,12 @@ export const ProductsPage: React.FC<
             {t(lang, 'إظهار المؤرشف', 'Show Archived')}
           </label>
         </div>
-        <GlassButton onClick={openNew}>
-          <PackagePlus className="w-4 h-4" />
-          {t(lang, 'إضافة منتج', 'Add Product')}
-        </GlassButton>
+        {canAdd && (
+          <GlassButton onClick={openNew}>
+            <PackagePlus className="w-4 h-4" />
+            {t(lang, 'إضافة منتج', 'Add Product')}
+          </GlassButton>
+        )}
       </GlassCard>
 
       <GlassCard className="overflow-hidden">
@@ -151,7 +156,7 @@ export const ProductsPage: React.FC<
                 {canSeeCost && <th className="p-3.5 text-start">{t(lang, 'التكلفة', 'Cost')}</th>}
                 <th className="p-3.5 text-start">{t(lang, 'سعر البيع', 'Price')}</th>
                 <th className="p-3.5 text-start">{t(lang, 'المخزون', 'Stock')}</th>
-                <th className="p-3.5 text-end">{t(lang, 'إجراءات', 'Actions')}</th>
+                {canEdit && <th className="p-3.5 text-end">{t(lang, 'إجراءات', 'Actions')}</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-ashri-rose/20">
@@ -185,16 +190,18 @@ export const ProductsPage: React.FC<
                         {p.quantity}
                       </span>
                     </td>
-                    <td className="p-3.5 text-end">
-                      <div className="inline-flex gap-1.5">
-                        <GlassButton size="sm" variant="secondary" onClick={() => setEditing(p)}>
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </GlassButton>
-                        <GlassButton size="sm" variant="ghost" onClick={() => void onToggleArchiveProduct(p.id)}>
-                          <Archive className="w-3.5 h-3.5" />
-                        </GlassButton>
-                      </div>
-                    </td>
+                    {canEdit && (
+                      <td className="p-3.5 text-end">
+                        <div className="inline-flex gap-1.5">
+                          <GlassButton size="sm" variant="secondary" onClick={() => setEditing(p)}>
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </GlassButton>
+                          <GlassButton size="sm" variant="ghost" onClick={() => void onToggleArchiveProduct(p.id)}>
+                            <Archive className="w-3.5 h-3.5" />
+                          </GlassButton>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -266,16 +273,18 @@ export const ProductsPage: React.FC<
                 className={GlassInputClass}
               />
             </label>
-            <label className="space-y-1">
-              <span>{t(lang, 'سعر الشراء', 'Purchase Cost')}</span>
-              <input
-                type="number"
-                min={0}
-                value={editing.purchasePrice ?? 0}
-                onChange={(e) => setEditing({ ...editing, purchasePrice: Number(e.target.value) })}
-                className={GlassInputClass}
-              />
-            </label>
+            {canSeeCost && (
+              <label className="space-y-1">
+                <span>{t(lang, 'سعر الشراء', 'Purchase Cost')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={editing.purchasePrice ?? 0}
+                  onChange={(e) => setEditing({ ...editing, purchasePrice: Number(e.target.value) })}
+                  className={GlassInputClass}
+                />
+              </label>
+            )}
             <label className="space-y-1">
               <span>{t(lang, 'سعر البيع', 'Selling Price')}</span>
               <input
@@ -319,19 +328,21 @@ export const ProductsPage: React.FC<
   );
 };
 
-export const InventoryPage: React.FC<Pick<CatalogProps, 'snapshot' | 'lang' | 'onAdjustStock' | 'onToast'>> = ({
+export const InventoryPage: React.FC<Pick<CatalogProps, 'snapshot' | 'currentUser' | 'lang' | 'onAdjustStock' | 'onToast'>> = ({
   snapshot,
+  currentUser,
   lang,
   onAdjustStock,
   onToast
 }) => {
+  const canEdit = hasPermission(currentUser, 'EDIT_PRODUCT');
   const [selectedId, setSelectedId] = useState<number>(snapshot.products[0]?.id ?? 0);
   const [newQty, setNewQty] = useState('0');
   const [reason, setReason] = useState('');
 
   const handleAdjust = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!selectedId || !canEdit) return;
     try {
       await onAdjustStock(selectedId, Number(newQty), reason || t(lang, 'جرد وتعديل يدوي', 'Manual inventory adjustment'));
       setReason('');
@@ -342,45 +353,47 @@ export const InventoryPage: React.FC<Pick<CatalogProps, 'snapshot' | 'lang' | 'o
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-      <GlassCard className="p-5">
-        <h3 className="font-bold text-base mb-4">{t(lang, 'تعديل رصيد المخزون', 'Adjust Stock Level')}</h3>
-        <form onSubmit={(e) => void handleAdjust(e)} className="space-y-3 text-sm">
-          <select
-            value={selectedId}
-            onChange={(e) => setSelectedId(Number(e.target.value))}
-            className={GlassInputClass}
-          >
-            {snapshot.products
-              .filter((p) => !p.isArchived)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.quantity})
-                </option>
-              ))}
-          </select>
-          <input
-            type="number"
-            min={0}
-            value={newQty}
-            onChange={(e) => setNewQty(e.target.value)}
-            placeholder={t(lang, 'الكمية الجديدة', 'New Quantity')}
-            className={GlassInputClass}
-          />
-          <input
-            value={reason}
-            onChange={(e) => setReason(e.target.value)}
-            placeholder={t(lang, 'سبب التعديل (جرد / تالف / هدية...)', 'Adjustment reason...')}
-            className={GlassInputClass}
-          />
-          <GlassButton type="submit" className="w-full">
-            <RefreshCw className="w-4 h-4" />
-            {t(lang, 'تأكيد التعديل', 'Confirm Adjustment')}
-          </GlassButton>
-        </form>
-      </GlassCard>
+    <div className={`grid grid-cols-1 ${canEdit ? 'lg:grid-cols-3' : ''} gap-5`}>
+      {canEdit && (
+        <GlassCard className="p-5">
+          <h3 className="font-bold text-base mb-4">{t(lang, 'تعديل رصيد المخزون', 'Adjust Stock Level')}</h3>
+          <form onSubmit={(e) => void handleAdjust(e)} className="space-y-3 text-sm">
+            <select
+              value={selectedId}
+              onChange={(e) => setSelectedId(Number(e.target.value))}
+              className={GlassInputClass}
+            >
+              {snapshot.products
+                .filter((p) => !p.isArchived)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.quantity})
+                  </option>
+                ))}
+            </select>
+            <input
+              type="number"
+              min={0}
+              value={newQty}
+              onChange={(e) => setNewQty(e.target.value)}
+              placeholder={t(lang, 'الكمية الجديدة', 'New Quantity')}
+              className={GlassInputClass}
+            />
+            <input
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={t(lang, 'سبب التعديل (جرد / تالف / هدية...)', 'Adjustment reason...')}
+              className={GlassInputClass}
+            />
+            <GlassButton type="submit" className="w-full">
+              <RefreshCw className="w-4 h-4" />
+              {t(lang, 'تأكيد التعديل', 'Confirm Adjustment')}
+            </GlassButton>
+          </form>
+        </GlassCard>
+      )}
 
-      <GlassCard className="p-5 lg:col-span-2">
+      <GlassCard className={`p-5 ${canEdit ? 'lg:col-span-2' : ''}`}>
         <h3 className="font-bold text-base mb-4">{t(lang, 'سجل حركات المخزون', 'Stock Movement Ledger')}</h3>
         <div className="max-h-[60vh] overflow-y-auto space-y-2">
           {snapshot.stockMovements.slice(0, 50).map((m) => (
@@ -410,53 +423,62 @@ export const InventoryPage: React.FC<Pick<CatalogProps, 'snapshot' | 'lang' | 'o
   );
 };
 
-export const CategoriesPage: React.FC<Pick<CatalogProps, 'snapshot' | 'lang' | 'onSaveCategory' | 'onToggleArchiveCategory' | 'onToast'>> = ({
+export const CategoriesPage: React.FC<Pick<CatalogProps, 'snapshot' | 'currentUser' | 'lang' | 'onSaveCategory' | 'onToggleArchiveCategory' | 'onToast'>> = ({
   snapshot,
+  currentUser,
   lang,
   onSaveCategory,
   onToggleArchiveCategory,
   onToast
 }) => {
+  const canAdd = hasPermission(currentUser, 'ADD_PRODUCT');
+  const canEdit = hasPermission(currentUser, 'EDIT_PRODUCT');
   const [nameAr, setNameAr] = useState('');
   const [nameEn, setNameEn] = useState('');
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!nameAr.trim()) return;
-    await onSaveCategory({
-      nameAr: nameAr.trim(),
-      nameEn: nameEn.trim() || nameAr.trim(),
-      iconKey: 'spa',
-      isArchived: false,
-      isDemo: false
-    });
-    setNameAr('');
-    setNameEn('');
-    onToast(t(lang, 'تمت إضافة القسم', 'Category added'));
+    if (!nameAr.trim() || !canAdd) return;
+    try {
+      await onSaveCategory({
+        nameAr: nameAr.trim(),
+        nameEn: nameEn.trim() || nameAr.trim(),
+        iconKey: 'spa',
+        isArchived: false,
+        isDemo: false
+      });
+      setNameAr('');
+      setNameEn('');
+      onToast(t(lang, 'تمت إضافة القسم', 'Category added'));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Error', true);
+    }
   };
 
   return (
     <div className="space-y-4">
-      <GlassCard className="p-4">
-        <form onSubmit={(e) => void handleAdd(e)} className="flex flex-wrap gap-3 items-center">
-          <input
-            value={nameAr}
-            onChange={(e) => setNameAr(e.target.value)}
-            placeholder={t(lang, 'اسم القسم بالعربية', 'Arabic Category Name')}
-            className={`${GlassInputClass} max-w-xs`}
-          />
-          <input
-            value={nameEn}
-            onChange={(e) => setNameEn(e.target.value)}
-            placeholder={t(lang, 'الاسم بالإنجليزية', 'English Name')}
-            className={`${GlassInputClass} max-w-xs`}
-          />
-          <GlassButton type="submit">
-            <Plus className="w-4 h-4" />
-            {t(lang, 'إضافة قسم', 'Add Category')}
-          </GlassButton>
-        </form>
-      </GlassCard>
+      {canAdd && (
+        <GlassCard className="p-4">
+          <form onSubmit={(e) => void handleAdd(e)} className="flex flex-wrap gap-3 items-center">
+            <input
+              value={nameAr}
+              onChange={(e) => setNameAr(e.target.value)}
+              placeholder={t(lang, 'اسم القسم بالعربية', 'Arabic Category Name')}
+              className={`${GlassInputClass} max-w-xs`}
+            />
+            <input
+              value={nameEn}
+              onChange={(e) => setNameEn(e.target.value)}
+              placeholder={t(lang, 'الاسم بالإنجليزية', 'English Name')}
+              className={`${GlassInputClass} max-w-xs`}
+            />
+            <GlassButton type="submit">
+              <Plus className="w-4 h-4" />
+              {t(lang, 'إضافة قسم', 'Add Category')}
+            </GlassButton>
+          </form>
+        </GlassCard>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {snapshot.categories.map((cat) => {
@@ -467,9 +489,11 @@ export const CategoriesPage: React.FC<Pick<CatalogProps, 'snapshot' | 'lang' | '
                 <h4 className="font-bold">{cat.nameAr}</h4>
                 <p className="text-xs opacity-70">{cat.nameEn} • {count} {t(lang, 'منتج', 'items')}</p>
               </div>
-              <GlassButton size="sm" variant="secondary" onClick={() => void onToggleArchiveCategory(cat.id)}>
-                {cat.isArchived ? t(lang, 'استعادة', 'Restore') : t(lang, 'أرشفة', 'Archive')}
-              </GlassButton>
+              {canEdit && (
+                <GlassButton size="sm" variant="secondary" onClick={() => void onToggleArchiveCategory(cat.id)}>
+                  {cat.isArchived ? t(lang, 'استعادة', 'Restore') : t(lang, 'أرشفة', 'Archive')}
+                </GlassButton>
+              )}
             </GlassCard>
           );
         })}

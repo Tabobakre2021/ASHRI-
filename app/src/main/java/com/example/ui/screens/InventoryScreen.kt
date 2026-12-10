@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.entity.AppPermission
 import com.example.data.entity.ProductEntity
 import com.example.data.repository.ExportPrintUtils
 import com.example.ui.components.EmptyGlassState
@@ -68,6 +69,9 @@ fun InventoryScreen(
     val movements by viewModel.stockMovements.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val palette = LocalAshriGlass.current
+
+    val canSeeFinancials = viewModel.hasPermission(AppPermission.VIEW_FINANCIALS) || viewModel.hasPermission(AppPermission.VIEW_PROFIT_LOSS)
+    val canAdjustStock = viewModel.hasPermission(AppPermission.EDIT_PRODUCT)
 
     var selectedTab by remember { mutableStateOf(InventoryTab.ALL) }
     var adjustTarget by remember { mutableStateOf<ProductEntity?>(null) }
@@ -99,7 +103,11 @@ fun InventoryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-            StatGlassCard(strings.inventoryValue, ExportPrintUtils.formatCurrency(totalValuation, settings.currencyCode), icon = Icons.Default.Inventory, accentColor = AshriChampagneGold, modifier = Modifier.weight(1f))
+            if (canSeeFinancials) {
+                StatGlassCard(strings.inventoryValue, ExportPrintUtils.formatCurrency(totalValuation, settings.currencyCode), icon = Icons.Default.Inventory, accentColor = AshriChampagneGold, modifier = Modifier.weight(1f))
+            } else {
+                StatGlassCard(strings.totalProducts, "${active.size}", icon = Icons.Default.Inventory, accentColor = AshriChampagneGold, modifier = Modifier.weight(1f))
+            }
             StatGlassCard(strings.lowStockAlert, "$lowCount", icon = Icons.Default.WarningAmber, accentColor = StatusAmber, modifier = Modifier.weight(1f))
             StatGlassCard(strings.outOfStockAlert, "$outCount", icon = Icons.Default.WarningAmber, accentColor = StatusCrimson, modifier = Modifier.weight(1f))
         }
@@ -151,8 +159,13 @@ fun InventoryScreen(
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(prod.name, style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                                    val statsText = if (canSeeFinancials) {
+                                        "المباع: $sold | المشتريات: $bought | التقييم: ${ExportPrintUtils.formatCurrency(prod.quantity * prod.purchasePrice, settings.currencyCode)}"
+                                    } else {
+                                        "المباع: $sold | الحد الأدنى: ${prod.minStock}"
+                                    }
                                     Text(
-                                        "المباع: $sold | المشتريات: $bought | التقييم: ${ExportPrintUtils.formatCurrency(prod.quantity * prod.purchasePrice, settings.currencyCode)}",
+                                        statsText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = palette.textSecondary
                                     )
@@ -169,13 +182,15 @@ fun InventoryScreen(
                                             else -> StatusEmerald
                                         }
                                     )
-                                    OutlinedButton(
-                                        onClick = { adjustTarget = prod },
-                                        modifier = Modifier.testTag("inv_adjust_${prod.id}")
-                                    ) {
-                                        Icon(Icons.Default.Edit, contentDescription = strings.adjustStock)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(strings.adjustStock)
+                                    if (canAdjustStock) {
+                                        OutlinedButton(
+                                            onClick = { adjustTarget = prod },
+                                            modifier = Modifier.testTag("inv_adjust_${prod.id}")
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = strings.adjustStock)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(strings.adjustStock)
+                                        }
                                     }
                                 }
                             }

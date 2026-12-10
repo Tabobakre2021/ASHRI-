@@ -3,6 +3,7 @@ package com.example.data.repository
 import androidx.room.withTransaction
 import com.example.data.db.AshriDatabase
 import com.example.data.entity.ActivityLogEntity
+import com.example.data.entity.AppPermission
 import com.example.data.entity.CashMovementEntity
 import com.example.data.entity.CashMovementType
 import com.example.data.entity.CashShiftEntity
@@ -27,6 +28,7 @@ import com.example.data.entity.StoreSettingsEntity
 import com.example.data.entity.SupplierEntity
 import com.example.data.entity.UserEntity
 import com.example.data.entity.UserRole
+import com.example.data.repository.SecurityUtils.hasPermission
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -58,6 +60,28 @@ data class ReturnLineRequest(
     val saleItemId: Long,
     val quantity: Int
 )
+
+data class UserSaveRequest(
+    val existingId: Long = 0L,
+    val username: String,
+    val fullName: String,
+    val plainPassword: String? = null,
+    val role: UserRole,
+    val permissionsCsv: String,
+    val isActive: Boolean = true,
+    val employeeTitle: String = "",
+    val department: String = "",
+    val phone: String = "",
+    val hireDate: String = "",
+    val salary: Double = 0.0,
+    val notes: String = ""
+)
+
+sealed interface AuthResult {
+    data class Success(val user: UserEntity) : AuthResult
+    data object InvalidCredentials : AuthResult
+    data object AccountDisabled : AuthResult
+}
 
 data class AccountingSummary(
     val grossSales: Double,
@@ -111,21 +135,68 @@ class AshriRepository(private val db: AshriDatabase) {
         }
     }
 
-    suspend fun resetDemoData() {
+    suspend fun getSaleItemsByInvoiceId(invoiceId: Long): List<SaleItemEntity> {
+        return tradeDao.getSaleItemsByInvoiceId(invoiceId)
+    }
+
+    private suspend fun verifyActiveActor(
+        actor: UserEntity,
+        vararg anyRequiredPermissions: AppPermission
+    ): UserEntity {
+        val dbUsers = financeDao.getAllUsersList()
+        val resolved = if (dbUsers.isNotEmpty()) {
+            financeDao.getUserById(actor.id)
+                ?: throw SecurityException("جلسة المستخدم غير صالحة أو تم حذف الحساب")
+        } else {
+            actor
+        }
+        if (!resolved.isActive) {
+            throw SecurityException("تم تعطيل هذا الحساب ولا يملك صلاحية تنفيذ العملية")
+        }
+        if (dbUsers.isNotEmpty() && resolved.tokenVersion != actor.tokenVersion) {
+            throw SecurityException("انتهت صلاحية الجلسة بسبب تحديث بيانات الحساب، يرجى تسجيل الدخول مجدداً")
+        }
+        if (anyRequiredPermissions.isNotEmpty() && anyRequiredPermissions.none { resolved.hasPermission(it) }) {
+            throw SecurityException("ليس لديك الصلاحية اللازمة لتنفيذ هذا الإجراء")
+        }
+        return resolved
+    }
+
+    suspend fun resetDemoData(actor: UserEntity, adminPassword: String): Result<Unit> = runCatching {
+        val verifiedActor = verifyActiveActor(actor, AppPermission.DATA_WIPE)
+        require(verifiedActor.role == UserRole.ADMIN) {
+            logActivity(verifiedActor, "DATA_WIPE_DENIED", "محاولة إعادة ضبط البيانات التجريبية بدون رتبة Admin")
+            "هذه العملية محصورة بمدير النظام (Admin) فقط"
+        }
+        if (!SecurityUtils.verifyPassword(adminPassword, verifiedActor.passwordHash)) {
+            logActivity(verifiedActor, "DATA_WIPE_DENIED", "كلمة مرور غير صحيحة أثناء محاولة إعادة ضبط التجربة")
+            throw SecurityException("كلمة مرور المدير غير صحيحة")
+        }
         db.withTransaction {
             clearDemoRecordsOnly()
             DemoDataSeeder.seedDemoData(catalogDao, tradeDao, financeDao)
             val current = financeDao.getSettings() ?: StoreSettingsEntity()
             financeDao.saveSettings(current.copy(demoModeEnabled = true))
+            logActivity(verifiedActor, "DATA_WIPE_RESET_DEMO", "إعادة ضبط البيانات التجريبية بعد التحقق من كلمة مرور المدير")
         }
     }
 
-    suspend fun clearAllDemoAndStartFresh() {
+    suspend fun clearAllDemoAndStartFresh(actor: UserEntity, adminPassword: String): Result<Unit> = runCatching {
+        val verifiedActor = verifyActiveActor(actor, AppPermission.DATA_WIPE)
+        require(verifiedActor.role == UserRole.ADMIN) {
+            logActivity(verifiedActor, "DATA_WIPE_DENIED", "محاولة مسح البيانات بدون رتبة Admin")
+            "هذه العملية محصورة بمدير النظام (Admin) فقط"
+        }
+        if (!SecurityUtils.verifyPassword(adminPassword, verifiedActor.passwordHash)) {
+            logActivity(verifiedActor, "DATA_WIPE_DENIED", "كلمة مرور غير صحيحة أثناء محاولة مسح البيانات التجريبية")
+            throw SecurityException("كلمة مرور المدير غير صحيحة")
+        }
         db.withTransaction {
             clearDemoRecordsOnly()
             val current = financeDao.getSettings() ?: StoreSettingsEntity()
             financeDao.saveSettings(current.copy(demoModeEnabled = false))
             DemoDataSeeder.ensureDefaultCategoriesAndAdmin(catalogDao, financeDao)
+            logActivity(verifiedActor, "DATA_WIPE_CLEAR_DEMO", "مسح البيانات التجريبية والبدء بقاعدة بيانات تشغيلية نظيفة")
         }
     }
 
@@ -147,13 +218,19 @@ class AshriRepository(private val db: AshriDatabase) {
     }
 
     // Categories
-    suspend fun saveCategory(category: CategoryEntity): Result<Long> = runCatching {
+    suspend fun saveCategory(category: CategoryEntity, actor: UserEntity): Result<Long> = runCatching {
+        val perm = if (category.id == 0L) AppPermission.ADD_PRODUCT else AppPermission.EDIT_PRODUCT
+        val verified = verifyActiveActor(actor, perm)
         require(category.nameAr.isNotBlank()) { "اسم الفئة مطلوب" }
-        catalogDao.insertCategory(category)
+        val id = catalogDao.insertCategory(category)
+        logActivity(verified, "SAVE_CATEGORY", "حفظ الفئة ${category.nameAr}")
+        id
     }
 
-    suspend fun toggleArchiveCategory(category: CategoryEntity) {
+    suspend fun toggleArchiveCategory(category: CategoryEntity, actor: UserEntity): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.EDIT_PRODUCT)
         catalogDao.updateCategory(category.copy(isArchived = !category.isArchived))
+        logActivity(verified, "ARCHIVE_CATEGORY", "${if (category.isArchived) "استعادة" else "أرشفة"} الفئة ${category.nameAr}")
     }
 
     // Products
@@ -162,6 +239,8 @@ class AshriRepository(private val db: AshriDatabase) {
     }
 
     suspend fun saveProduct(product: ProductEntity, user: UserEntity): Result<Long> = runCatching {
+        val requiredPerm = if (product.id == 0L) AppPermission.ADD_PRODUCT else AppPermission.EDIT_PRODUCT
+        val verifiedUser = verifyActiveActor(user, requiredPerm)
         val cleanBarcode = product.barcode.trim()
         require(product.name.isNotBlank()) { "اسم المنتج مطلوب" }
         require(cleanBarcode.isNotBlank()) { "الباركود مطلوب" }
@@ -187,16 +266,21 @@ class AshriRepository(private val db: AshriDatabase) {
                             newQty = normalized.quantity,
                             reason = "إضافة منتج جديد",
                             referenceId = "PROD-$newId",
-                            userId = user.id,
-                            userName = user.fullName
+                            userId = verifiedUser.id,
+                            userName = verifiedUser.fullName
                         )
                     )
                 }
-                logActivity(user, "ADD_PRODUCT", "إضافة المنتج ${normalized.name} (${normalized.barcode})")
+                logActivity(verifiedUser, "ADD_PRODUCT", "إضافة المنتج ${normalized.name} (${normalized.barcode})")
                 newId
             } else {
                 val old = catalogDao.getProductById(normalized.id)
-                catalogDao.updateProduct(normalized)
+                val safePurchasePrice = if (verifiedUser.hasPermission(AppPermission.VIEW_FINANCIALS) || verifiedUser.hasPermission(AppPermission.VIEW_PROFIT_LOSS)) {
+                    normalized.purchasePrice
+                } else {
+                    old?.purchasePrice ?: 0.0
+                }
+                catalogDao.updateProduct(normalized.copy(purchasePrice = safePurchasePrice))
                 if (old != null && old.quantity != normalized.quantity) {
                     catalogDao.insertStockMovement(
                         StockMovementEntity(
@@ -208,20 +292,21 @@ class AshriRepository(private val db: AshriDatabase) {
                             newQty = normalized.quantity,
                             reason = "تعديل كمية من بطاقة المنتج",
                             referenceId = "EDIT-${normalized.id}",
-                            userId = user.id,
-                            userName = user.fullName
+                            userId = verifiedUser.id,
+                            userName = verifiedUser.fullName
                         )
                     )
                 }
-                logActivity(user, "UPDATE_PRODUCT", "تحديث المنتج ${normalized.name}")
+                logActivity(verifiedUser, "UPDATE_PRODUCT", "تحديث المنتج ${normalized.name}")
                 normalized.id
             }
         }
     }
 
-    suspend fun toggleArchiveProduct(product: ProductEntity, user: UserEntity) {
+    suspend fun toggleArchiveProduct(product: ProductEntity, user: UserEntity): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.EDIT_PRODUCT)
         catalogDao.updateProduct(product.copy(isArchived = !product.isArchived))
-        logActivity(user, "ARCHIVE_PRODUCT", "${if (product.isArchived) "استعادة" else "أرشفة"} ${product.name}")
+        logActivity(verified, "ARCHIVE_PRODUCT", "${if (product.isArchived) "استعادة" else "أرشفة"} ${product.name}")
     }
 
     suspend fun adjustStock(
@@ -230,6 +315,7 @@ class AshriRepository(private val db: AshriDatabase) {
         reason: String,
         user: UserEntity
     ): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.EDIT_PRODUCT)
         require(newQuantity >= 0) { "الكمية لا يمكن أن تكون سالبة" }
         require(reason.isNotBlank()) { "سبب تعديل المخزون مطلوب" }
         db.withTransaction {
@@ -246,17 +332,22 @@ class AshriRepository(private val db: AshriDatabase) {
                     newQty = newQuantity,
                     reason = reason.trim(),
                     referenceId = "ADJ-${System.currentTimeMillis() % 100000}",
-                    userId = user.id,
-                    userName = user.fullName
+                    userId = verified.id,
+                    userName = verified.fullName
                 )
             )
-            logActivity(user, "STOCK_ADJUSTMENT", "${prod.name}: ${prod.quantity} -> $newQuantity ($reason)")
+            logActivity(verified, "STOCK_ADJUSTMENT", "${prod.name}: ${prod.quantity} -> $newQuantity ($reason)")
         }
     }
 
     // POS Atomic Checkout
     suspend fun completeSale(request: CheckoutRequest): Result<SaleInvoiceEntity> = runCatching {
+        val verifiedCashier = verifyActiveActor(request.cashier, AppPermission.CREATE_INVOICE)
         require(request.lines.isNotEmpty()) { "السلة فارغة" }
+        val hasLineOrInvoiceDiscount = request.invoiceDiscount > 0.0 || request.lines.any { it.lineDiscount > 0.0 }
+        if (hasLineOrInvoiceDiscount && !verifiedCashier.hasPermission(AppPermission.EDIT_INVOICE)) {
+            throw SecurityException("تطبيق الخصومات يتطلب صلاحية تعديل الفواتير")
+        }
         db.withTransaction {
             val settings = financeDao.getSettings() ?: StoreSettingsEntity()
             val resolvedLines = request.lines.map { line ->
@@ -301,8 +392,8 @@ class AshriRepository(private val db: AshriDatabase) {
                 invoiceNumber = invoiceNumber,
                 customerId = customer?.id,
                 customerName = customer?.name ?: "عميل نقدي",
-                cashierId = request.cashier.id,
-                cashierName = request.cashier.fullName,
+                cashierId = verifiedCashier.id,
+                cashierName = verifiedCashier.fullName,
                 subtotal = subtotal,
                 discount = request.invoiceDiscount,
                 totalAmount = totalAmount,
@@ -333,8 +424,8 @@ class AshriRepository(private val db: AshriDatabase) {
                         newQty = newQty,
                         reason = "فاتورة مبيعات $invoiceNumber",
                         referenceId = invoiceNumber,
-                        userId = request.cashier.id,
-                        userName = request.cashier.fullName
+                        userId = verifiedCashier.id,
+                        userName = verifiedCashier.fullName
                     )
                 )
                 SaleItemEntity(
@@ -344,7 +435,7 @@ class AshriRepository(private val db: AshriDatabase) {
                     sku = prod.sku,
                     quantity = line.quantity,
                     unitPrice = prod.sellingPrice,
-                    historicalCost = prod.purchasePrice, // Preserves historical COGS!
+                    historicalCost = prod.purchasePrice,
                     discount = line.lineDiscount,
                     lineTotal = lineTotal
                 )
@@ -360,7 +451,6 @@ class AshriRepository(private val db: AshriDatabase) {
                 )
             }
 
-            // Update active open cash shift (do NOT count bank transfer as physical cash!)
             val openShift = financeDao.getOpenShift()
             if (openShift != null) {
                 val updatedShift = openShift.copy(
@@ -378,15 +468,18 @@ class AshriRepository(private val db: AshriDatabase) {
                 financeDao.updateCashShift(updatedShift)
             }
 
-            logActivity(request.cashier, "SALE_CHECKOUT", "فاتورة $invoiceNumber بقيمة $totalAmount")
+            logActivity(verifiedCashier, "SALE_CHECKOUT", "فاتورة $invoiceNumber بقيمة $totalAmount")
             savedInvoice
         }
     }
 
     // Purchases & Suppliers
-    suspend fun saveSupplier(supplier: SupplierEntity): Result<Long> = runCatching {
+    suspend fun saveSupplier(supplier: SupplierEntity, actor: UserEntity): Result<Long> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.VIEW_FINANCIALS)
         require(supplier.name.isNotBlank()) { "اسم المورد مطلوب" }
-        tradeDao.insertSupplier(supplier)
+        val id = tradeDao.insertSupplier(supplier)
+        logActivity(verified, "SAVE_SUPPLIER", "حفظ المورد ${supplier.name}")
+        id
     }
 
     suspend fun confirmPurchase(
@@ -397,6 +490,7 @@ class AshriRepository(private val db: AshriDatabase) {
         notes: String,
         user: UserEntity
     ): Result<Long> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS)
         require(lines.isNotEmpty()) { "أضف منتجاً واحداً على الأقل" }
         require(invoiceNumber.isNotBlank()) { "رقم فاتورة الشراء مطلوب" }
         db.withTransaction {
@@ -412,8 +506,8 @@ class AshriRepository(private val db: AshriDatabase) {
                     paidAmount = paidAmount,
                     remainingBalance = remaining,
                     notes = notes,
-                    userId = user.id,
-                    userName = user.fullName
+                    userId = verified.id,
+                    userName = verified.fullName
                 )
             )
             val items = lines.map { line ->
@@ -430,8 +524,8 @@ class AshriRepository(private val db: AshriDatabase) {
                         newQty = newQty,
                         reason = "فاتورة مشتريات $invoiceNumber",
                         referenceId = invoiceNumber,
-                        userId = user.id,
-                        userName = user.fullName
+                        userId = verified.id,
+                        userName = verified.fullName
                     )
                 )
                 PurchaseItemEntity(
@@ -450,18 +544,22 @@ class AshriRepository(private val db: AshriDatabase) {
                     balanceDue = supplier.balanceDue + remaining
                 )
             )
-            logActivity(user, "PURCHASE", "تأكيد شراء $invoiceNumber من ${supplier.name} بقيمة $total")
+            logActivity(verified, "PURCHASE", "تأكيد شراء $invoiceNumber من ${supplier.name} بقيمة $total")
             purchaseId
         }
     }
 
     // Customers
-    suspend fun saveCustomer(customer: CustomerEntity): Result<Long> = runCatching {
+    suspend fun saveCustomer(customer: CustomerEntity, actor: UserEntity): Result<Long> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.VIEW_SALES, AppPermission.CREATE_INVOICE)
         require(customer.name.isNotBlank()) { "اسم العميل مطلوب" }
-        tradeDao.insertCustomer(customer)
+        val id = tradeDao.insertCustomer(customer)
+        logActivity(verified, "SAVE_CUSTOMER", "حفظ العميل ${customer.name}")
+        id
     }
 
     suspend fun settleCustomerBalance(customerId: Long, payment: Double, user: UserEntity): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS, AppPermission.EDIT_INVOICE)
         require(payment > 0) { "المبلغ غير صالح" }
         db.withTransaction {
             val cust = tradeDao.getCustomerById(customerId) ?: throw IllegalStateException("العميل غير موجود")
@@ -480,7 +578,7 @@ class AshriRepository(private val db: AshriDatabase) {
                     )
                 )
             }
-            logActivity(user, "CUSTOMER_PAYMENT", "تحصيل $payment من ${cust.name}")
+            logActivity(verified, "CUSTOMER_PAYMENT", "تحصيل $payment من ${cust.name}")
         }
     }
 
@@ -494,6 +592,7 @@ class AshriRepository(private val db: AshriDatabase) {
         exchangeProductId: Long? = null,
         user: UserEntity
     ): Result<ReturnRecordEntity> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.CANCEL_INVOICE)
         require(lines.any { it.quantity > 0 }) { "اختر كمية مرتجعة صالحة" }
         require(reason.isNotBlank()) { "سبب الإرجاع مطلوب" }
 
@@ -530,8 +629,8 @@ class AshriRepository(private val db: AshriDatabase) {
                                 newQty = newQty,
                                 reason = "مرتجع فاتورة ${invoice.invoiceNumber}: $reason",
                                 referenceId = invoice.invoiceNumber,
-                                userId = user.id,
-                                userName = user.fullName
+                                userId = verified.id,
+                                userName = verified.fullName
                             )
                         )
                     }
@@ -548,7 +647,6 @@ class AshriRepository(private val db: AshriDatabase) {
                 )
             }
 
-            // Update original invoice status without ever deleting it
             val refreshedItems = tradeDao.getSaleItemsByInvoiceId(invoiceId)
             val allReturned = refreshedItems.all { it.returnedQuantity >= it.quantity }
             tradeDao.updateSaleInvoiceStatus(invoiceId, if (allReturned) InvoiceStatus.RETURNED else InvoiceStatus.PARTIAL_RETURN)
@@ -572,8 +670,8 @@ class AshriRepository(private val db: AshriDatabase) {
                         newQty = exProd.quantity - 1,
                         reason = "استبدال لمرتجع ${invoice.invoiceNumber}",
                         referenceId = invoice.invoiceNumber,
-                        userId = user.id,
-                        userName = user.fullName
+                        userId = verified.id,
+                        userName = verified.fullName
                     )
                 )
             }
@@ -613,12 +711,12 @@ class AshriRepository(private val db: AshriDatabase) {
                 exchangeProductId = exchangeProductId,
                 exchangeProductName = exchangeName,
                 exchangeDifference = exchangeDiff,
-                userId = user.id,
-                userName = user.fullName
+                userId = verified.id,
+                userName = verified.fullName
             )
             val retId = tradeDao.insertReturnRecord(record)
             tradeDao.insertReturnItems(returnItems.map { it.copy(returnId = retId) })
-            logActivity(user, "RETURN", "مرتجع $returnNumber للفاتورة ${invoice.invoiceNumber} بقيمة $totalRefund")
+            logActivity(verified, "RETURN", "مرتجع $returnNumber للفاتورة ${invoice.invoiceNumber} بقيمة $totalRefund")
             record.copy(id = retId)
         }
     }
@@ -631,6 +729,7 @@ class AshriRepository(private val db: AshriDatabase) {
         paidFromCashDrawer: Boolean,
         user: UserEntity
     ): Result<Long> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS)
         require(amount > 0) { "قيمة المصروف يجب أن تكون أكبر من صفر" }
         require(description.isNotBlank()) { "وصف المصروف مطلوب" }
         db.withTransaction {
@@ -640,8 +739,8 @@ class AshriRepository(private val db: AshriDatabase) {
                     amount = amount,
                     description = description.trim(),
                     paidFromCashDrawer = paidFromCashDrawer,
-                    userId = user.id,
-                    userName = user.fullName
+                    userId = verified.id,
+                    userName = verified.fullName
                 )
             )
             if (paidFromCashDrawer) {
@@ -659,27 +758,28 @@ class AshriRepository(private val db: AshriDatabase) {
                     )
                 }
             }
-            logActivity(user, "ADD_EXPENSE", "مصروف $category بقيمة $amount: $description")
+            logActivity(verified, "ADD_EXPENSE", "مصروف $category بقيمة $amount: $description")
             id
         }
     }
 
     // Cash Register Shifts
     suspend fun openCashShift(openingBalance: Double, notes: String, user: UserEntity): Result<Long> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS)
         require(openingBalance >= 0) { "الرصيد الافتتاحي غير صالح" }
         db.withTransaction {
             val currentOpen = financeDao.getOpenShift()
             if (currentOpen != null) throw IllegalStateException("توجد وردية مفتوحة بالفعل")
             val id = financeDao.insertCashShift(
                 CashShiftEntity(
-                    openedByUserId = user.id,
-                    openedByName = user.fullName,
+                    openedByUserId = verified.id,
+                    openedByName = verified.fullName,
                     openingBalance = openingBalance,
                     expectedClosingBalance = openingBalance,
                     notes = notes
                 )
             )
-            logActivity(user, "OPEN_SHIFT", "فتح وردية برصيد افتتاحي $openingBalance")
+            logActivity(verified, "OPEN_SHIFT", "فتح وردية برصيد افتتاحي $openingBalance")
             id
         }
     }
@@ -690,6 +790,7 @@ class AshriRepository(private val db: AshriDatabase) {
         reason: String,
         user: UserEntity
     ): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS)
         require(amount > 0) { "المبلغ غير صالح" }
         require(reason.isNotBlank()) { "السبب مطلوب" }
         db.withTransaction {
@@ -700,8 +801,8 @@ class AshriRepository(private val db: AshriDatabase) {
                     type = type,
                     amount = amount,
                     reason = reason.trim(),
-                    userId = user.id,
-                    userName = user.fullName
+                    userId = verified.id,
+                    userName = verified.fullName
                 )
             )
             val newDeposits = if (type == CashMovementType.DEPOSIT) openShift.cashDeposits + amount else openShift.cashDeposits
@@ -717,11 +818,12 @@ class AshriRepository(private val db: AshriDatabase) {
                     )
                 )
             )
-            logActivity(user, "CASH_MOVEMENT", "${type.name}: $amount ($reason)")
+            logActivity(verified, "CASH_MOVEMENT", "${type.name}: $amount ($reason)")
         }
     }
 
     suspend fun closeCashShift(actualBalance: Double, notes: String, user: UserEntity): Result<CashShiftEntity> = runCatching {
+        val verified = verifyActiveActor(user, AppPermission.VIEW_FINANCIALS)
         require(actualBalance >= 0) { "الرصيد الفعلي غير صالح" }
         db.withTransaction {
             val openShift = financeDao.getOpenShift() ?: throw IllegalStateException("لا توجد وردية مفتوحة")
@@ -731,8 +833,8 @@ class AshriRepository(private val db: AshriDatabase) {
                 openShift.cashWithdrawals, openShift.cashRefunds
             )
             val closed = openShift.copy(
-                closedByUserId = user.id,
-                closedByName = user.fullName,
+                closedByUserId = verified.id,
+                closedByName = verified.fullName,
                 expectedClosingBalance = expected,
                 actualClosingBalance = actualBalance,
                 difference = actualBalance - expected,
@@ -741,18 +843,161 @@ class AshriRepository(private val db: AshriDatabase) {
                 closedAt = System.currentTimeMillis()
             )
             financeDao.updateCashShift(closed)
-            logActivity(user, "CLOSE_SHIFT", "إغلاق الوردية: المتوقع $expected، الفعلي $actualBalance")
+            logActivity(verified, "CLOSE_SHIFT", "إغلاق الوردية: المتوقع $expected، الفعلي $actualBalance")
             closed
         }
     }
 
-    // Users & Settings
-    suspend fun authenticateUser(username: String, password: String): UserEntity? {
-        val user = financeDao.getUserByUsername(username.trim()) ?: return null
-        if (!user.isActive) return null
-        return if (SecurityUtils.verifyPassword(password, user.passwordHash)) user else null
+    // Users & Auth & Employee Management
+    suspend fun authenticateUserDetailed(username: String, password: String): AuthResult {
+        val clean = username.trim()
+        val user = financeDao.getUserByUsername(clean) ?: return AuthResult.InvalidCredentials
+        if (!SecurityUtils.verifyPassword(password, user.passwordHash)) {
+            logActivity(user, "LOGIN_FAILED", "محاولة دخول بكلمة مرور غير صحيحة")
+            return AuthResult.InvalidCredentials
+        }
+        if (!user.isActive) {
+            logActivity(user, "LOGIN_BLOCKED_DISABLED", "رفض تسجيل الدخول لحساب معطّل")
+            return AuthResult.AccountDisabled
+        }
+        logActivity(user, "LOGIN_SUCCESS", "تسجيل دخول ناجح (${user.role.name})")
+        return AuthResult.Success(user)
     }
 
+    suspend fun authenticateUser(username: String, password: String): UserEntity? {
+        return when (val res = authenticateUserDetailed(username, password)) {
+            is AuthResult.Success -> res.user
+            else -> null
+        }
+    }
+
+    suspend fun recordLogout(user: UserEntity) {
+        runCatching {
+            val current = financeDao.getUserById(user.id) ?: user
+            logActivity(current, "LOGOUT", "تسجيل خروج المستخدم ${current.username}")
+        }
+    }
+
+    suspend fun saveUser(
+        request: UserSaveRequest,
+        actor: UserEntity
+    ): Result<Long> = runCatching {
+        val verifiedActor = verifyActiveActor(actor, AppPermission.USER_MANAGEMENT, AppPermission.EMPLOYEE_MANAGEMENT)
+        val canManageUsers = verifiedActor.hasPermission(AppPermission.USER_MANAGEMENT)
+        val existing = if (request.existingId > 0L) financeDao.getUserById(request.existingId) else null
+
+        if (request.existingId > 0L && existing == null) {
+            throw IllegalArgumentException("الحساب المطلوب تعديله غير موجود")
+        }
+
+        val cleanUsername = request.username.trim()
+        val cleanFullName = request.fullName.trim()
+        require(cleanFullName.isNotBlank()) { "الاسم الكامل مطلوب" }
+        SecurityUtils.validateUsername(cleanUsername)?.let { throw IllegalArgumentException(it) }
+
+        val duplicateUser = financeDao.getUserByUsername(cleanUsername)
+        if (duplicateUser != null && duplicateUser.id != request.existingId) {
+            throw IllegalArgumentException("اسم المستخدم مسجل مسبقاً")
+        }
+
+        val normalizedPermCsv = SecurityUtils.encodePermissions(
+            if (request.role == UserRole.ADMIN) {
+                SecurityUtils.ASSIGNABLE_PERMISSIONS.toSet()
+            } else {
+                SecurityUtils.decodePermissions(request.permissionsCsv)
+            }
+        )
+
+        if (existing == null) {
+            require(canManageUsers) { "إنشاء مستخدم جديد يتطلب صلاحية إدارة المستخدمين" }
+        } else {
+            val securityChanged = existing.username != cleanUsername ||
+                existing.role != request.role ||
+                SecurityUtils.decodePermissions(existing.permissionsCsv) != SecurityUtils.decodePermissions(normalizedPermCsv) ||
+                existing.isActive != request.isActive ||
+                !request.plainPassword.isNullOrBlank()
+            if (securityChanged) {
+                require(canManageUsers) { "تعديل بيانات الدخول أو الدور أو الصلاحيات يتطلب صلاحية إدارة المستخدمين" }
+            }
+            if (verifiedActor.id == existing.id) {
+                if (!request.isActive) {
+                    throw SecurityException("لا يمكنك تعطيل حسابك الشخصي أثناء تسجيل الدخول")
+                }
+                if (request.role != existing.role) {
+                    throw SecurityException("لا يمكنك تغيير دورك الشخصي لمنع التصعيد أو فقدان الإدارة")
+                }
+                if (SecurityUtils.decodePermissions(existing.permissionsCsv) != SecurityUtils.decodePermissions(normalizedPermCsv)) {
+                    throw SecurityException("لا يمكنك تعديل صلاحياتك الشخصية")
+                }
+            }
+            val wasActiveAdmin = existing.role == UserRole.ADMIN && existing.isActive
+            val willRemainActiveAdmin = request.role == UserRole.ADMIN && request.isActive
+            if (wasActiveAdmin && !willRemainActiveAdmin && financeDao.countActiveAdmins() <= 1) {
+                throw SecurityException("لا يمكن تعطيل أو تخفيض آخر حساب مدير نشط في النظام")
+            }
+        }
+
+        val passwordInput = request.plainPassword?.trim().orEmpty()
+        val hash = when {
+            passwordInput.isNotEmpty() -> {
+                SecurityUtils.validatePasswordStrength(passwordInput)?.let { throw IllegalArgumentException(it) }
+                SecurityUtils.hashPassword(passwordInput)
+            }
+            existing != null -> existing.passwordHash
+            else -> throw IllegalArgumentException("كلمة المرور مطلوبة للمستخدم الجديد")
+        }
+
+        val safeSalary = if (verifiedActor.hasPermission(AppPermission.VIEW_FINANCIALS) || verifiedActor.role == UserRole.ADMIN) {
+            request.salary.coerceAtLeast(0.0)
+        } else {
+            existing?.salary ?: 0.0
+        }
+
+        val shouldBumpToken = existing != null && (
+            passwordInput.isNotEmpty() ||
+                existing.role != request.role ||
+                SecurityUtils.decodePermissions(existing.permissionsCsv) != SecurityUtils.decodePermissions(normalizedPermCsv) ||
+                existing.isActive != request.isActive ||
+                existing.username != cleanUsername
+            )
+
+        val entity = UserEntity(
+            id = existing?.id ?: 0L,
+            username = cleanUsername,
+            fullName = cleanFullName,
+            passwordHash = hash,
+            role = request.role,
+            permissionsCsv = normalizedPermCsv,
+            isActive = request.isActive,
+            createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+            employeeTitle = request.employeeTitle.trim(),
+            department = request.department.trim(),
+            phone = request.phone.trim(),
+            hireDate = request.hireDate.trim(),
+            salary = safeSalary,
+            notes = request.notes.trim(),
+            tokenVersion = if (shouldBumpToken) (existing!!.tokenVersion + 1) else (existing?.tokenVersion ?: 1),
+            updatedAt = System.currentTimeMillis()
+        )
+
+        val savedId = financeDao.insertUser(entity)
+        val actionCode = when {
+            existing == null -> "CREATE_USER"
+            existing.isActive && !entity.isActive -> "DISABLE_USER"
+            !existing.isActive && entity.isActive -> "ENABLE_USER"
+            passwordInput.isNotEmpty() -> "PASSWORD_RESET"
+            SecurityUtils.decodePermissions(existing.permissionsCsv) != SecurityUtils.decodePermissions(entity.permissionsCsv) || existing.role != entity.role -> "CHANGE_PERMISSIONS"
+            else -> "UPDATE_USER"
+        }
+        logActivity(
+            verifiedActor,
+            actionCode,
+            "حفظ المستخدم ${entity.username} | الدور: ${entity.role.name} | الوظيفة: ${entity.employeeTitle} | نشط: ${entity.isActive}"
+        )
+        savedId
+    }
+
+    // Legacy signature kept compatible
     suspend fun saveUser(
         existingId: Long,
         username: String,
@@ -762,35 +1007,74 @@ class AshriRepository(private val db: AshriDatabase) {
         permissionsCsv: String,
         isActive: Boolean,
         actor: UserEntity
-    ): Result<Long> = runCatching {
-        require(username.isNotBlank() && fullName.isNotBlank()) { "اسم المستخدم والاسم الكامل مطلوبان" }
-        val existing = financeDao.getUserById(existingId)
-        val hash = when {
-            !plainPassword.isNullOrBlank() -> SecurityUtils.hashPassword(plainPassword)
-            existing != null -> existing.passwordHash
-            else -> throw IllegalArgumentException("كلمة المرور مطلوبة للمستخدم الجديد")
-        }
-        val entity = UserEntity(
-            id = existingId,
-            username = username.trim(),
-            fullName = fullName.trim(),
-            passwordHash = hash,
-            role = role,
-            permissionsCsv = permissionsCsv,
-            isActive = isActive
+    ): Result<Long> {
+        val existing = if (existingId > 0L) financeDao.getUserById(existingId) else null
+        return saveUser(
+            UserSaveRequest(
+                existingId = existingId,
+                username = username,
+                fullName = fullName,
+                plainPassword = plainPassword,
+                role = role,
+                permissionsCsv = permissionsCsv,
+                isActive = isActive,
+                employeeTitle = existing?.employeeTitle.orEmpty(),
+                department = existing?.department.orEmpty(),
+                phone = existing?.phone.orEmpty(),
+                hireDate = existing?.hireDate.orEmpty(),
+                salary = existing?.salary ?: 0.0,
+                notes = existing?.notes.orEmpty()
+            ),
+            actor = actor
         )
-        val id = financeDao.insertUser(entity)
-        logActivity(actor, "USER_SAVE", "حفظ بيانات المستخدم ${entity.username} (${entity.role.name})")
-        id
     }
 
-    suspend fun updateSettings(settings: StoreSettingsEntity, actor: UserEntity) {
-        financeDao.saveSettings(settings)
-        logActivity(actor, "UPDATE_SETTINGS", "تحديث إعدادات المتجر")
+    suspend fun toggleUserActiveStatus(targetUserId: Long, isActive: Boolean, actor: UserEntity): Result<Unit> = runCatching {
+        val verifiedActor = verifyActiveActor(actor, AppPermission.USER_MANAGEMENT)
+        val target = financeDao.getUserById(targetUserId) ?: throw IllegalArgumentException("المستخدم غير موجود")
+        if (verifiedActor.id == target.id && !isActive) {
+            throw SecurityException("لا يمكنك تعطيل حسابك الشخصي")
+        }
+        if (target.role == UserRole.ADMIN && target.isActive && !isActive && financeDao.countActiveAdmins() <= 1) {
+            throw SecurityException("لا يمكن تعطيل آخر حساب مدير نشط في النظام")
+        }
+        financeDao.insertUser(
+            target.copy(
+                isActive = isActive,
+                tokenVersion = target.tokenVersion + 1,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        logActivity(verifiedActor, if (isActive) "ENABLE_USER" else "DISABLE_USER", "${if (isActive) "تفعيل" else "تعطيل"} حساب ${target.username}")
+    }
+
+    suspend fun saveRolePermissionTemplates(rolePermissionsJson: String, actor: UserEntity): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.USER_MANAGEMENT)
+        require(verified.role == UserRole.ADMIN) { "تعديل صلاحيات الأدوار محصور بمدير النظام" }
+        val current = financeDao.getSettings() ?: StoreSettingsEntity()
+        financeDao.saveSettings(current.copy(rolePermissionsJson = rolePermissionsJson))
+        logActivity(verified, "UPDATE_ROLE_TEMPLATES", "تحديث مصفوفة الصلاحيات الافتراضية للأدوار")
+    }
+
+    suspend fun updateSettings(settings: StoreSettingsEntity, actor: UserEntity): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.SETTINGS)
+        val current = financeDao.getSettings() ?: StoreSettingsEntity()
+        financeDao.saveSettings(settings.copy(rolePermissionsJson = current.rolePermissionsJson))
+        logActivity(verified, "UPDATE_SETTINGS", "تحديث إعدادات المتجر")
+    }
+
+    suspend fun updateAppearancePreferences(isDarkMode: Boolean, language: String, actor: UserEntity) {
+        val verified = verifyActiveActor(actor)
+        val current = financeDao.getSettings() ?: StoreSettingsEntity()
+        financeDao.saveSettings(current.copy(isDarkMode = isDarkMode, language = language))
+        logActivity(verified, "UPDATE_UI_PREFS", "تغيير اللغة/المظهر ($language / dark=$isDarkMode)")
     }
 
     // Backup & Restore
-    suspend fun exportBackupJson(): String {
+    suspend fun exportBackupJson(actor: UserEntity? = null): String {
+        if (actor != null) {
+            verifyActiveActor(actor, AppPermission.BACKUP_MANAGEMENT)
+        }
         val payload = BackupPayload(
             categories = catalogDao.getAllCategoriesList(),
             products = catalogDao.getAllProductsList(),
@@ -802,10 +1086,19 @@ class AshriRepository(private val db: AshriDatabase) {
         val json = BackupManager.serializeSnapshot(payload)
         val currentSettings = payload.settings.copy(lastBackupAt = System.currentTimeMillis())
         financeDao.saveSettings(currentSettings)
+        if (actor != null) {
+            logActivity(actor, "EXPORT_BACKUP", "تصدير نسخة احتياطية (${payload.products.size} منتج)")
+        }
         return json
     }
 
-    suspend fun restoreBackupJson(jsonText: String, actor: UserEntity): Result<Unit> = runCatching {
+    suspend fun restoreBackupJson(jsonText: String, actor: UserEntity, adminPassword: String): Result<Unit> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.BACKUP_MANAGEMENT)
+        require(verified.role == UserRole.ADMIN) { "استعادة النسخة الاحتياطية محصورة بمدير النظام" }
+        if (!SecurityUtils.verifyPassword(adminPassword, verified.passwordHash)) {
+            logActivity(verified, "RESTORE_BACKUP_DENIED", "كلمة مرور غير صحيحة أثناء محاولة استعادة النسخة الاحتياطية")
+            throw SecurityException("كلمة مرور المدير غير صحيحة")
+        }
         val payload = BackupManager.parseAndVerifySnapshot(jsonText).getOrThrow()
         db.withTransaction {
             catalogDao.clearAllProducts()
@@ -820,11 +1113,12 @@ class AshriRepository(private val db: AshriDatabase) {
             tradeDao.insertCustomers(payload.customers)
             financeDao.insertExpenses(payload.expenses)
             financeDao.saveSettings(payload.settings.copy(lastBackupAt = System.currentTimeMillis()))
-            logActivity(actor, "RESTORE_BACKUP", "استعادة نسخة احتياطية (${payload.products.size} منتج)")
+            logActivity(verified, "RESTORE_BACKUP", "استعادة نسخة احتياطية (${payload.products.size} منتج)")
         }
     }
 
     suspend fun importProductsCsv(csvText: String, actor: UserEntity): Result<Int> = runCatching {
+        val verified = verifyActiveActor(actor, AppPermission.ADD_PRODUCT)
         val lines = csvText.lines().filter { it.isNotBlank() }
         if (lines.size <= 1) return@runCatching 0
         val categories = catalogDao.getAllCategoriesList()
@@ -857,7 +1151,7 @@ class AshriRepository(private val db: AshriDatabase) {
                     }
                 }
             }
-            logActivity(actor, "IMPORT_CSV", "استيراد $imported منتج من ملف CSV")
+            logActivity(verified, "IMPORT_CSV", "استيراد $imported منتج من ملف CSV")
         }
         imported
     }

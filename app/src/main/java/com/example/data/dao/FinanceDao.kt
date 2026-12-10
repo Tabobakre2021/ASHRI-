@@ -97,6 +97,12 @@ interface FinanceDao {
     @Update
     suspend fun updateUser(user: UserEntity)
 
+    @Query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND isActive = 1")
+    suspend fun countActiveAdmins(): Int
+
+    @Query("DELETE FROM users WHERE id = :id")
+    suspend fun deleteUserById(id: Long)
+
     @Query("DELETE FROM users")
     suspend fun clearAllUsers()
 
