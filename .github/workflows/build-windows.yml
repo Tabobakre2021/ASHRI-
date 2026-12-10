@@ -30,14 +30,14 @@ jobs:
       - name: Install Dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Rebuild better-sqlite3 for Electron
-        run: npx electron-rebuild -f -w better-sqlite3 -v 35.7.5
-
       - name: TypeScript Type Check
         run: npm run typecheck
 
       - name: Run Unit & Workflow Tests
         run: npm test
+
+      - name: Rebuild better-sqlite3 for Electron
+        run: npx electron-rebuild -f -w better-sqlite3 -v 35.7.5
 
       - name: Build Windows NSIS Installer (.exe)
         env:

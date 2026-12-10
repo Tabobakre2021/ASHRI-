@@ -350,6 +350,7 @@ describe('ASHRI BOUTIQUE POS & Accounting Workflow (BrowserStorageAdapter)', () 
 describe('Electron SqliteService v1->v2 Migration, scrypt Security & RBAC', () => {
   it('migrates v1 SQLite safely without data loss, upgrades SHA-256 to scrypt, redacts financials, and guards wipes', () => {
     const tmpDir = makeTempDir('ashri-sqlite-v1-');
+    let sqliteRef: SqliteService | null = null;
     try {
       const dbDir = path.join(tmpDir, 'database');
       fs.mkdirSync(dbDir, { recursive: true });
@@ -498,6 +499,7 @@ describe('Electron SqliteService v1->v2 Migration, scrypt Security & RBAC', () =
 
       // Open via SqliteService -> triggers v1 -> v2 migration
       const sqlite = new SqliteService(tmpDir);
+      sqliteRef = sqlite;
       sqlite.initialize();
 
       const rawDb = sqlite.getRawDb();
@@ -550,10 +552,13 @@ describe('Electron SqliteService v1->v2 Migration, scrypt Security & RBAC', () =
         id: number;
       };
       expect(stillExists.id).toBeGreaterThan(0);
-
-      rawDb.close();
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      try {
+        sqliteRef?.getRawDb().close();
+      } catch {
+        // already closed
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });
